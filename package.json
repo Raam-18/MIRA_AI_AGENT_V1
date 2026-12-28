@@ -9,7 +9,9 @@
     "build": "cd mira_ai_agent && npm run build"
   },
   "dependencies": {
-    "concurrently": "^7.6.0"
+    "@tailwindcss/vite": "^4.3.5",
+    "concurrently": "^7.6.0",
+    "tailwindcss": "^4.3.5"
   },
   "author": "",
   "license": "ISC",
