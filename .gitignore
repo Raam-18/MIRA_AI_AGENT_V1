@@ -1,0 +1,11 @@
+/api/env
+/node_modules
+frontend/.firebase/hosting.ZGlzdA.cache
+frontend/.firebase/hosting.ZGlzdA.cache
+frontend/firebase.json
+frontend/.firebase/hosting.ZGlzdA.cache
+
+# Environment variables
+.env
+.env.local
+.env.*.local
