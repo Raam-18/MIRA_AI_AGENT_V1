@@ -115,7 +115,6 @@ const createMarkdownStepTimer = (requestStartMs: number) => {
 				startTime: toIsoUtc(activeStartMs),
 				endTime: toIsoUtc(endMs),
 				durationMs: calculateTE(activeStartMs, endMs),
-				timingSource: "stream",
 			};
 		}
 		activeStep = null;

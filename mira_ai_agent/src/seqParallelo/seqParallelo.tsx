@@ -1,6 +1,20 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Send, Loader2, X, Check } from 'lucide-react';
 import { IterativeService } from './iterativeService';
+import { SeqParallelFinalAnalysis } from '../components/SeqParallelFinalAnalysis';
+import {
+  SeqParallelAnalysisRecord,
+  calculateSubtaskCount,
+  calculateMPS,
+  calculateTE,
+  calculateCS,
+  createRequestId,
+  toIsoUtc,
+  inferTaskDomain,
+  isConsistencyFlawed,
+  appendEvaluationRecord,
+  buildTaskEvaluation,
+} from '../utils/evaluation';
 
 const iterativeService = new IterativeService();
 
@@ -298,6 +312,170 @@ const InteractivePlanView: React.FC<InteractivePlanViewProps> = ({
   );
 };
 
+const parseSeqParallelAnalysis = (
+  html: string,
+  executionMode: 'Sequential' | 'Parallel',
+  taskName: string,
+  requestId: string,
+  startMs: number,
+  endMs: number,
+  customTypes: Record<number, string>
+): SeqParallelAnalysisRecord => {
+  const doc = typeof DOMParser !== 'undefined'
+    ? new DOMParser().parseFromString(html, 'text/html')
+    : null;
+
+  const domainAttr = doc
+    ?.querySelector('[data-task-domain]')
+    ?.getAttribute('data-task-domain')
+    ?.trim();
+  const taskDomain =
+    domainAttr && !/CONCISE_1_TO_3_WORD_DOMAIN/i.test(domainAttr)
+      ? domainAttr
+      : inferTaskDomain(taskName);
+
+  const parsedSteps: SeqParallelAnalysisRecord['steps'] = [];
+  const objectsSet = new Set<string>();
+
+  if (doc) {
+    // Gather step descriptions from list items first
+    const descByStep: Record<number, string> = {};
+    const typeByStep: Record<number, string> = {};
+    const listItems = Array.from(doc.querySelectorAll('li'));
+    let liCounter = 0;
+    for (const li of listItems) {
+      const hasType = /Type:/i.test(li.textContent || '') || /(?:→|->)\s*/.test(li.innerHTML || '');
+      if (!hasType) continue;
+      liCounter++;
+      const stepNum = resolveStepNumber(li, liCounter);
+      const strong = li.querySelector('strong');
+      const rawDesc = strong
+        ? (strong.textContent || '').trim()
+        : (li.textContent || '')
+            .split(/(?:Required state:|Type:|→|->)/i)[0]
+            .trim();
+      if (rawDesc) descByStep[stepNum] = rawDesc;
+
+      const tMatch = (li.textContent || '').match(/Type:\s*([^\n|•]+)/i);
+      const aMatch = (li.innerHTML || '').match(/(?:→|->|&rarr;)\s*([^<\n]+)/i);
+      const rawType = tMatch
+        ? tMatch[1].split(/(?:Dependencies:|Required state:|Resulting state:|Consistency:)/i)[0].trim()
+        : aMatch
+        ? aMatch[1].replace(/<[^>]+>/g, '').trim()
+        : '';
+      if (rawType) typeByStep[stepNum] = rawType;
+    }
+
+    // Parse the Dependency Table for accurate Step, Depends On, Objects, Classification, Consistency
+    const tables = Array.from(doc.querySelectorAll('table'));
+    for (const table of tables) {
+      const headerCells = Array.from(table.querySelectorAll('thead th, thead td, tr:first-child th'));
+      const headers = headerCells.map((h) => (h.textContent || '').trim().toLowerCase());
+      const stepIdx = headers.findIndex((h) => h.includes('step'));
+      const depIdx = headers.findIndex((h) => h.includes('depends'));
+      const objIdx = headers.findIndex((h) => h.includes('object'));
+      const classIdx = headers.findIndex(
+        (h) => h.includes('classification') || h.includes('instruction type') || h === 'type'
+      );
+      const consIdx = headers.findIndex((h) => h.includes('consistency'));
+      if (stepIdx < 0 && classIdx < 0) continue;
+
+      const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
+      const dataRows = bodyRows.length > 0 ? bodyRows : Array.from(table.querySelectorAll('tr')).slice(1);
+      dataRows.forEach((tr, rowIdx) => {
+        const cells = Array.from(tr.querySelectorAll('td'));
+        if (cells.length === 0) return;
+        const sText = (cells[stepIdx >= 0 ? stepIdx : 0]?.textContent || '').trim();
+        const sMatch = sText.match(/\d+/);
+        const stepNum = sMatch ? parseInt(sMatch[0], 10) : rowIdx + 1;
+        const dependsOn = depIdx >= 0 ? (cells[depIdx]?.textContent || '—').trim() : '—';
+        const objectsRaw = objIdx >= 0 ? (cells[objIdx]?.textContent || '').trim() : '';
+        const classification =
+          customTypes[stepNum] ||
+          (classIdx >= 0 ? (cells[classIdx]?.textContent || '').trim() : '') ||
+          typeByStep[stepNum] ||
+          '—';
+        const consistency = consIdx >= 0 ? (cells[consIdx]?.textContent || '—').trim() : '—';
+        const flawed = isConsistencyFlawed(consistency);
+
+        if (objectsRaw && objectsRaw !== '—' && objectsRaw.toLowerCase() !== 'none') {
+          objectsRaw
+            .split(/,\s*/)
+            .map((o) => o.trim())
+            .filter(Boolean)
+            .forEach((o) => objectsSet.add(o));
+        }
+
+        parsedSteps.push({
+          step: stepNum,
+          instruction: descByStep[stepNum] || `Step ${stepNum}`,
+          classification,
+          actionObject: objectsRaw || '—',
+          dependsOn: dependsOn || '—',
+          consistency: consistency || '—',
+          status: flawed ? 'FAILED' : 'SUCCESS',
+        });
+      });
+      break;
+    }
+
+    // Fallback if table wasn't found
+    if (parsedSteps.length === 0) {
+      Object.keys(descByStep).forEach((k) => {
+        const num = parseInt(k, 10);
+        parsedSteps.push({
+          step: num,
+          instruction: descByStep[num],
+          classification: customTypes[num] || typeByStep[num] || '—',
+          actionObject: '—',
+          dependsOn: num === 1 ? '—' : String(num - 1),
+          consistency: '—',
+          status: 'SUCCESS',
+        });
+      });
+    }
+  }
+
+  const totalTasks = parsedSteps.length;
+  const totalSubtasks = calculateSubtaskCount(totalTasks);
+  const completedSteps = parsedSteps.filter((s) => s.status === 'SUCCESS').length;
+  const failedSteps = parsedSteps.filter((s) => s.status !== 'SUCCESS');
+  const maxProgressScore = calculateMPS(completedSteps, totalTasks);
+  const teMs = calculateTE(startMs, endMs);
+  const speed = calculateCS(maxProgressScore, teMs, 'sec');
+  const taskStatus: SeqParallelAnalysisRecord['taskStatus'] =
+    totalTasks > 0 && failedSteps.length === 0 ? 'SUCCESS' : 'FAILED';
+  const actionObject =
+    objectsSet.size > 0 ? Array.from(objectsSet).join(', ') : '—';
+
+  const executionResult =
+    taskStatus === 'SUCCESS'
+      ? `${executionMode} execution completed all ${totalTasks} tasks (${totalSubtasks} subtasks) successfully without flaws.`
+      : `${executionMode} execution finished with flaw(s) in ${failedSteps
+          .map((s) => `Step ${s.step}`)
+          .join(', ')} (${completedSteps}/${totalTasks} passed).`;
+
+  return {
+    requestId,
+    executionMode,
+    taskName,
+    taskDomain,
+    actionObject,
+    totalTasks,
+    totalSubtasks,
+    startTime: toIsoUtc(startMs),
+    endTime: toIsoUtc(endMs),
+    startMs,
+    endMs,
+    totalExecutionTimeMs: teMs,
+    speed,
+    maxProgressScore,
+    taskStatus,
+    executionResult,
+    steps: parsedSteps,
+  };
+};
+
 function Iterative() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState('');
@@ -308,6 +486,12 @@ function Iterative() {
     parallel: null,
     comparison: null,
   });
+  const [executionMeta, setExecutionMeta] = useState<{
+    requestId: string;
+    taskName: string;
+    sequential?: { startMs: number; endMs: number };
+    parallel?: { startMs: number; endMs: number };
+  } | null>(null);
 
   const [customStepTypes, setCustomStepTypes] = useState<{
     sequential: Record<number, string>;
@@ -345,12 +529,14 @@ function Iterative() {
       timestamp: new Date(),
     };
 
+    const requestId = createRequestId('SP');
     setMessages((prev) => [...prev, userMessage]);
     const currentTask = inputValue;
     setInputValue('');
     setIsLoading(true);
     setLoadingStatus('Generating Sequential Plan (Step 1/3)...');
     setResults({ sequential: null, parallel: null, comparison: null });
+    setExecutionMeta({ requestId, taskName: currentTask });
     setCustomStepTypes({ sequential: {}, parallel: {} });
     setEditingStep(null);
 
@@ -363,23 +549,145 @@ function Iterative() {
       };
       setMessages((prev) => [...prev, botMessage]);
 
-      // 1. Sequential Method
+      // 1. Sequential Method (monotonic performance.now() + wall-clock UTC timing)
+      const seqStartMs = Date.now();
+      const seqPerfStart = typeof performance !== 'undefined' ? performance.now() : 0;
       const sequentialResult = await iterativeService.callSequentialMethod(currentTask);
+      const seqElapsedMs =
+        typeof performance !== 'undefined'
+          ? Math.max(0, Math.round(performance.now() - seqPerfStart))
+          : Date.now() - seqStartMs;
+      const seqEndMs = seqStartMs + seqElapsedMs;
       setResults((prev) => ({ ...prev, sequential: sequentialResult }));
+      setExecutionMeta((prev) =>
+        prev ? { ...prev, sequential: { startMs: seqStartMs, endMs: seqEndMs } } : prev
+      );
+
+      // Persist Sequential research trial immediately for PhD Excel analysis
+      try {
+        const seqAnalysis = parseSeqParallelAnalysis(
+          sequentialResult,
+          'Sequential',
+          currentTask,
+          requestId,
+          seqStartMs,
+          seqEndMs,
+          {}
+        );
+        appendEvaluationRecord(
+          buildTaskEvaluation({
+            requestId,
+            taskId: `${requestId}-SEQ`,
+            flowName: 'SeqParallelo',
+            model: 'openai/gpt-oss-120b',
+            taskCategory: seqAnalysis.taskDomain,
+            actionObject: seqAnalysis.actionObject,
+            taskName: currentTask,
+            goalDefinition: `Sequential plan for: ${currentTask}`,
+            steps: seqAnalysis.steps.map((s) => ({
+              requestId,
+              taskId: `${requestId}-SEQ`,
+              stepId: s.step,
+              description: s.instruction,
+              mandatory: true,
+              executionMode: 'SEQUENTIAL',
+              dependencyIds: [],
+              startTime: seqAnalysis.startTime,
+              endTime: seqAnalysis.endTime,
+              startMs: seqStartMs,
+              endMs: seqEndMs,
+              durationMs: seqAnalysis.totalExecutionTimeMs,
+              status: s.status,
+              classification: s.classification,
+              consistency: s.consistency,
+              actionObject: s.actionObject,
+            })),
+            taskStartMs: seqStartMs,
+            taskEndMs: seqEndMs,
+          })
+        );
+      } catch (persistErr) {
+        console.warn('Could not persist sequential analysis record:', persistErr);
+      }
 
       setLoadingStatus('Generating Step-by-Step Parallel Plan (Step 2/3)...');
       await new Promise((r) => setTimeout(r, 700));
 
-      // 2. Parallel Method
+      // 2. Parallel Method (monotonic performance.now() + wall-clock UTC timing)
+      const parStartMs = Date.now();
+      const parPerfStart = typeof performance !== 'undefined' ? performance.now() : 0;
       const parallelResult = await iterativeService.callParallelMethod(currentTask);
+      const parElapsedMs =
+        typeof performance !== 'undefined'
+          ? Math.max(0, Math.round(performance.now() - parPerfStart))
+          : Date.now() - parStartMs;
+      const parEndMs = parStartMs + parElapsedMs;
       setResults((prev) => ({ ...prev, parallel: parallelResult }));
+      setExecutionMeta((prev) =>
+        prev ? { ...prev, parallel: { startMs: parStartMs, endMs: parEndMs } } : prev
+      );
+
+      // Persist Parallel research trial immediately for PhD Excel analysis
+      try {
+        const parAnalysis = parseSeqParallelAnalysis(
+          parallelResult,
+          'Parallel',
+          currentTask,
+          requestId,
+          parStartMs,
+          parEndMs,
+          {}
+        );
+        appendEvaluationRecord(
+          buildTaskEvaluation({
+            requestId,
+            taskId: `${requestId}-PAR`,
+            flowName: 'SeqParallelo',
+            model: 'openai/gpt-oss-120b',
+            taskCategory: parAnalysis.taskDomain,
+            actionObject: parAnalysis.actionObject,
+            taskName: currentTask,
+            goalDefinition: `Parallel plan for: ${currentTask}`,
+            steps: parAnalysis.steps.map((s) => ({
+              requestId,
+              taskId: `${requestId}-PAR`,
+              stepId: s.step,
+              description: s.instruction,
+              mandatory: true,
+              executionMode: 'PARALLEL',
+              dependencyIds: [],
+              startTime: parAnalysis.startTime,
+              endTime: parAnalysis.endTime,
+              startMs: parStartMs,
+              endMs: parEndMs,
+              durationMs: parAnalysis.totalExecutionTimeMs,
+              status: s.status,
+              classification: s.classification,
+              consistency: s.consistency,
+              actionObject: s.actionObject,
+            })),
+            taskStartMs: parStartMs,
+            taskEndMs: parEndMs,
+          })
+        );
+      } catch (persistErr) {
+        console.warn('Could not persist parallel analysis record:', persistErr);
+      }
 
       setLoadingStatus('Comparing Methods & Trade-offs (Step 3/3)...');
       await new Promise((r) => setTimeout(r, 700));
 
-      // 3. Feature Comparison Method
-      const comparisonResult = await iterativeService.callFeatureComparison(currentTask);
-      setResults((prev) => ({ ...prev, comparison: comparisonResult }));
+      // 3. Feature Comparison Method (isolated so Sequential/Parallel results stay safe even on transient error)
+      try {
+        const comparisonResult = await iterativeService.callFeatureComparison(currentTask);
+        setResults((prev) => ({ ...prev, comparison: comparisonResult }));
+      } catch (compErr) {
+        console.warn('Comparison generation failed; Sequential & Parallel plans preserved:', compErr);
+        setResults((prev) => ({
+          ...prev,
+          comparison: `<div class="p-4 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg">Comparison table could not be generated (${compErr instanceof Error ? compErr.message : 'API error'}). Sequential and Parallel results above are preserved.</div>`,
+        }));
+      }
 
       const completionMessage: ChatMessage = {
         id: Date.now() + 2,
@@ -434,6 +742,38 @@ function Iterative() {
     setEditingStep(null);
   };
 
+  const finalAnalysisRecords = useMemo<SeqParallelAnalysisRecord[]>(() => {
+    if (!executionMeta) return [];
+    const list: SeqParallelAnalysisRecord[] = [];
+    if (results.sequential && executionMeta.sequential) {
+      list.push(
+        parseSeqParallelAnalysis(
+          results.sequential,
+          'Sequential',
+          executionMeta.taskName,
+          executionMeta.requestId,
+          executionMeta.sequential.startMs,
+          executionMeta.sequential.endMs,
+          customStepTypes.sequential
+        )
+      );
+    }
+    if (results.parallel && executionMeta.parallel) {
+      list.push(
+        parseSeqParallelAnalysis(
+          results.parallel,
+          'Parallel',
+          executionMeta.taskName,
+          executionMeta.requestId,
+          executionMeta.parallel.startMs,
+          executionMeta.parallel.endMs,
+          customStepTypes.parallel
+        )
+      );
+    }
+    return list;
+  }, [results.sequential, results.parallel, executionMeta, customStepTypes]);
+
   const standardTypes = [
     'Simple Instruction',
     'Instruction with Purpose',
@@ -443,16 +783,20 @@ function Iterative() {
   ];
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-sky-50/50 flex flex-col">
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 via-indigo-50 to-purple-50 flex flex-col">
       {/* Header */}
-      <div className="text-center mb-6 sm:mb-8 pt-4 sm:pt-6">
-        <div className="flex flex-col sm:flex-row items-center justify-center gap-2 sm:gap-3 mb-3 sm:mb-4">
-          <h1 className="text-2xl sm:text-3xl lg:text-5xl font-bold text-black text-center sm:text-left">
+      <div className="text-center mb-6 sm:mb-8 pt-4 sm:pt-6 px-4">
+        <div className="flex flex-col sm:flex-row items-center justify-center gap-2 sm:gap-3 mb-2">
+          <h1 className="text-2xl sm:text-3xl lg:text-5xl font-bold text-slate-900 tracking-tight text-center sm:text-left">
             SeqParallelo -
           </h1>
           <div className="h-10">
-            <img src="krama.png" alt="" />
+            <img src="krama.png" alt="Krama" className="h-10 object-contain" />
           </div>
+        </div>
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/80 border border-indigo-200 shadow-xs text-[11px] sm:text-xs font-semibold text-indigo-700">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+          ISAA Comparative Sequencing Framework • Sequential vs. Parallel Benchmark
         </div>
       </div>
 
@@ -512,7 +856,7 @@ function Iterative() {
               {results.sequential && (
                 <InteractivePlanView
                   title="Sequential Completion Method"
-                  headerBg="bg-gradient-to-r from-blue-700 via-sky-700 to-teal-600"
+                  headerBg="bg-blue-600"
                   htmlContent={results.sequential}
                   method="sequential"
                   customTypes={customStepTypes.sequential}
@@ -524,7 +868,7 @@ function Iterative() {
               {results.parallel && (
                 <InteractivePlanView
                   title="Step-by-Step Parallel Method"
-                  headerBg="bg-gradient-to-r from-sky-700 via-teal-600 to-emerald-600"
+                  headerBg="bg-purple-600"
                   htmlContent={results.parallel}
                   method="parallel"
                   customTypes={customStepTypes.parallel}
@@ -534,8 +878,8 @@ function Iterative() {
 
               {/* Feature Comparison Result */}
               {results.comparison && (
-                <div className="bg-white/95 backdrop-blur-sm rounded-2xl border border-slate-200 shadow-md overflow-hidden">
-                  <div className="bg-gradient-to-r from-blue-700 to-emerald-600 px-4 sm:px-6 py-3">
+                <div className="bg-white/90 backdrop-blur-sm rounded-xl border border-gray-200 shadow-lg overflow-hidden">
+                  <div className="bg-green-600 px-4 sm:px-6 py-3">
                     <h3 className="text-lg sm:text-xl font-semibold text-white">Comparison</h3>
                   </div>
                   <div className="p-4 sm:p-6 overflow-y-auto">
@@ -545,6 +889,11 @@ function Iterative() {
                     />
                   </div>
                 </div>
+              )}
+
+              {/* Comprehensive Final Analysis for BOTH Sequential & Parallel + Download Excel */}
+              {finalAnalysisRecords.length > 0 && (
+                <SeqParallelFinalAnalysis records={finalAnalysisRecords} />
               )}
             </div>
           )}

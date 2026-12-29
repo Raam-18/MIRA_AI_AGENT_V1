@@ -207,7 +207,6 @@ const createJsonStepTimer = (requestStartMs) => {
 							startTime: toIsoUtc(currentStartMs),
 							endTime: toIsoUtc(nowMs),
 							durationMs: calculateTE(currentStartMs, nowMs),
-							timingSource: "stream",
 						});
 						currentStartMs = null;
 					}
@@ -291,7 +290,6 @@ export const generateInstructions = async (taskDescription) => {
 				startTime: toIsoUtc(streamResult.startMs),
 				endTime: toIsoUtc(overallEndMs),
 				durationMs: calculateTE(streamResult.startMs, overallEndMs),
-				timingSource: "call",
 			};
 
 			const stepErrors = [];

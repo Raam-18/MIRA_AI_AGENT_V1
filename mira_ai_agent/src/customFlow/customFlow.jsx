@@ -8,11 +8,7 @@ import {
 	XCircle,
 	Check,
 	Tag,
-	Sparkles,
 	Pencil,
-	ListChecks,
-	FileSpreadsheet,
-	ArrowUpRight,
 } from "lucide-react";
 import { generateInstructions, finalizeInstructions } from "./agent";
 import {
@@ -24,6 +20,7 @@ import {
 	createRequestId,
 	formatTimestampLocal,
 	formatDuration,
+	formatActionObject,
 	isConsistencyFlawed,
 	parseDependencyIds,
 	parseStepNumber,
@@ -114,9 +111,16 @@ function Chat() {
 					? dep.objectsInvolved
 					: [],
 				error: dep.error || "",
-				timingSource: dep.timingSource || "call",
 			};
 		});
+
+		const stepObjects = Array.from(
+			new Set(stepEvents.flatMap((s) => s.objectsInvolved || []))
+		);
+		const actionObject = formatActionObject(
+			finalResults?.actions,
+			finalResults?.objects?.length ? finalResults.objects : stepObjects
+		);
 
 		const anyPending = stepEvents.some((s) => s.status === "IN_PROGRESS");
 		const updatedEval = buildTaskEvaluation({
@@ -125,6 +129,7 @@ function Chat() {
 			flowName: "CustomFlow",
 			model: genMeta?.model || "openai/gpt-oss-120b",
 			taskCategory: category,
+			actionObject,
 			taskName: activePrompt || "Custom Flow Request",
 			goalDefinition: `All ${stepEvents.length} steps generated and verified without flaws`,
 			steps: stepEvents,
@@ -457,8 +462,6 @@ function Chat() {
 						: calculateTE(startMs, endMs);
 				const startTime = inst.startTime || toIsoUtc(startMs);
 				const endTime = inst.endTime || toIsoUtc(endMs);
-				const timingSource = inst.timingSource || "call";
-
 				const stepErrors = [];
 				if (!inst.instruction || !String(inst.instruction).trim()) {
 					stepErrors.push("Missing instruction text");
@@ -492,7 +495,6 @@ function Chat() {
 					startMs,
 					endMs,
 					durationMs,
-					timingSource,
 					status: stepStatus,
 					error: errorText,
 				});
@@ -515,10 +517,18 @@ function Chat() {
 					classification: classification || "",
 					consistency,
 					objectsInvolved,
+					actionObject: objectsInvolved.length > 0 ? objectsInvolved.join(", ") : "—",
 					error: errorText,
-					timingSource,
 				});
 			}
+
+			const stepObjects = Array.from(
+				new Set(stepEvents.flatMap((s) => s.objectsInvolved || []))
+			);
+			const actionObject = formatActionObject(
+				results.actions,
+				results.objects?.length ? results.objects : stepObjects
+			);
 
 			const evaluation = buildTaskEvaluation({
 				requestId: reqId,
@@ -526,6 +536,7 @@ function Chat() {
 				flowName: "CustomFlow",
 				model: generationMeta?.model || "openai/gpt-oss-120b",
 				taskCategory: detectedCategory,
+				actionObject,
 				taskName: activePrompt || "Custom Flow Request",
 				goalDefinition: `All ${stepEvents.length} steps generated and verified without flaws`,
 				steps: stepEvents,
@@ -601,93 +612,11 @@ function Chat() {
 		}
 	};
 
-	const starterPrompts = [
-		"Verify 5 UPS units and approve 3 switches in the laboratory",
-		"Make chocolate chip cookies from scratch",
-		"Prepare and test a copper sulfate solution safely",
-		"Set up and deploy a React web application",
-	];
-
 	return (
 		<div className="h-[calc(100vh-66px)] bg-gradient-to-br from-slate-50 via-white to-sky-50/50 flex flex-col">
 			{/* Scrollable Chat Area */}
 			<div className="flex-1 overflow-y-auto">
 				<div className="max-w-6xl mx-auto p-4 sm:p-6">
-					{/* Welcoming Start Screen */}
-					{messages.length === 0 && !isLoading && (
-						<div className="py-8 sm:py-14 flex items-center justify-center">
-							<div className="max-w-3xl w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-10 text-center space-y-6">
-								<div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-blue-600 to-teal-500 shadow-md shadow-blue-200 flex items-center justify-center">
-									<Sparkles className="w-7 h-7 text-white" />
-								</div>
-								<div className="space-y-2">
-									<span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200">
-										CustomFlow Workspace
-									</span>
-									<h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-										Start by entering a task below
-									</h2>
-									<p className="text-sm sm:text-base text-slate-500 max-w-xl mx-auto">
-										Describe any task and ISAA will break it into classified steps,
-										capture live LLM start/end timings, track step-by-step progress,
-										and save your evaluation report to Excel.
-									</p>
-								</div>
-
-								{/* Feature Highlights */}
-								<div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-left">
-									<div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
-										<div className="flex items-center gap-2 text-blue-700 font-semibold text-xs">
-											<ListChecks className="w-4 h-4" />
-											ISAA Classification
-										</div>
-										<p className="text-xs text-slate-500">
-											Auto-detects task category and step types.
-										</p>
-									</div>
-									<div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
-										<div className="flex items-center gap-2 text-teal-700 font-semibold text-xs">
-											<Clock className="w-4 h-4" />
-											Live LLM Timing
-										</div>
-										<p className="text-xs text-slate-500">
-											Exact AM/PM start, end &amp; duration per step.
-										</p>
-									</div>
-									<div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
-										<div className="flex items-center gap-2 text-emerald-700 font-semibold text-xs">
-											<FileSpreadsheet className="w-4 h-4" />
-											Excel Dataset Export
-										</div>
-										<p className="text-xs text-slate-500">
-											Single-task report &amp; all-tasks dataset.
-										</p>
-									</div>
-								</div>
-
-								{/* Clickable Quick-Start Prompts */}
-								<div className="space-y-2.5 pt-1">
-									<p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-										Try an example task
-									</p>
-									<div className="flex flex-wrap justify-center gap-2">
-										{starterPrompts.map((prompt) => (
-											<button
-												key={prompt}
-												type="button"
-												onClick={() => setInputValue(prompt)}
-												className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 hover:border-blue-300 shadow-xs transition-all active:scale-95"
-											>
-												<span>{prompt}</span>
-												<ArrowUpRight className="w-3.5 h-3.5 opacity-60" />
-											</button>
-										))}
-									</div>
-								</div>
-							</div>
-						</div>
-					)}
-
 					{/* Messages */}
 					<div className="space-y-4 mb-6">
 						{messages.map((message) => (
@@ -740,24 +669,13 @@ function Chat() {
 						))}
 					</div>
 
-					{/* Interactive Step-by-Step Review Mode (Live Progress Only) */}
+					{/* Step-by-Step Review Mode */}
 					{reviewMode && currentInstructions.length > 0 && (
-						<div className="bg-white rounded-2xl p-5 sm:p-6 border border-indigo-200 mb-6 shadow-md space-y-5">
+						<div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 mb-6 shadow-sm space-y-4">
 							<div className="flex flex-wrap items-center justify-between gap-3">
-								<div className="flex items-center gap-2.5 flex-wrap">
-									<div className="p-2 bg-indigo-100 rounded-xl text-indigo-600">
-										<Sparkles className="w-4 h-4" />
-									</div>
-									<div>
-										<h3 className="text-base sm:text-lg font-bold text-gray-900">
-											Complete Step {currentReviewIndex + 1} of{" "}
-											{currentInstructions.length}
-										</h3>
-										<p className="text-xs text-gray-500">
-											Accept each step one by one to update your live progress
-										</p>
-									</div>
-								</div>
+								<h3 className="text-base sm:text-lg font-bold text-slate-900">
+									Step {currentReviewIndex + 1} of {currentInstructions.length}
+								</h3>
 
 								<div className="flex items-center gap-2 flex-wrap">
 									{activeCategory && (
@@ -1067,7 +985,6 @@ function Chat() {
 															startTime,
 															endTime,
 															durationMs,
-															timingSource,
 															status,
 															error,
 														},
@@ -1108,28 +1025,14 @@ function Chat() {
 																	{consistency || "—"}
 																</span>
 															</td>
-															<td
-																className="px-3 py-2.5 font-mono text-xs text-indigo-800 whitespace-nowrap bg-indigo-50/40"
-																title={startTime || ""}
-															>
+															<td className="px-3 py-2.5 font-mono text-xs text-sky-800 whitespace-nowrap bg-sky-50/40">
 																{formatTimestampLocal(startTime)}
 															</td>
-															<td
-																className="px-3 py-2.5 font-mono text-xs text-indigo-800 whitespace-nowrap bg-indigo-50/40"
-																title={endTime || ""}
-															>
+															<td className="px-3 py-2.5 font-mono text-xs text-sky-800 whitespace-nowrap bg-sky-50/40">
 																{formatTimestampLocal(endTime)}
 															</td>
-															<td
-																className="px-3 py-2.5 font-mono text-xs font-semibold text-purple-800 whitespace-nowrap bg-purple-50/40"
-																title={`Measured via ${timingSource || "call"}`}
-															>
+															<td className="px-3 py-2.5 font-mono text-xs font-semibold text-violet-800 whitespace-nowrap bg-violet-50/40">
 																{formatDuration(durationMs)}
-																{timingSource === "call" && (
-																	<span className="ml-1 text-[10px] font-normal text-gray-400">
-																		(call)
-																	</span>
-																)}
 															</td>
 															<td className="px-3 py-2.5 whitespace-nowrap">
 																<button
@@ -1186,7 +1089,7 @@ function Chat() {
 												{taskEvaluation.status}
 											</strong>{" "}
 											({taskEvaluation.completedSteps}/
-											{taskEvaluation.totalSteps} steps succeeded • MPS:{" "}
+											{taskEvaluation.totalSteps} steps succeeded • Max Progress Score:{" "}
 											{taskEvaluation.mps.toFixed(1)}%)
 										</span>
 										<span className="font-mono">

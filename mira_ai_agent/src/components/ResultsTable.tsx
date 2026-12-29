@@ -31,6 +31,7 @@ import {
 	formatTimestampLocal,
 	formatDuration,
 	isConsistencyFlawed,
+	formatActionObject,
 	parseDependencyIds,
 	parseStepNumber,
 	hasDependencyOrderViolation,
@@ -525,7 +526,6 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 				startTime: toIsoUtc(startMs),
 				endTime: toIsoUtc(endMs),
 				durationMs: calculateTE(startMs, endMs),
-				timingSource: "call" as const,
 			};
 		},
 		[]
@@ -617,10 +617,18 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 				objectsInvolved: depRow?.objects
 					? depRow.objects.split(/,\s*/).filter(Boolean)
 					: [],
+				actionObject: depRow?.objects || "—",
 				error: errorText,
-				timingSource: timing.timingSource,
 			});
 		}
+
+		const actionObject = formatActionObject(
+			result.item.Actions,
+			result.item.Objects ||
+				Array.from(
+					new Set(stepEvents.flatMap((s) => s.objectsInvolved || []))
+				)
+		);
 
 		const anyPending = stepEvents.some((s) => s.status === "IN_PROGRESS");
 		const evalRecord = buildTaskEvaluation({
@@ -629,6 +637,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 			flowName: "ObjActSeq",
 			model: generationResult.model,
 			taskCategory,
+			actionObject,
 			taskName: result.item.Description,
 			goalDefinition: `All ${stepEvents.length} ObjActSeq steps generated and verified without flaws`,
 			steps: stepEvents,
@@ -777,28 +786,14 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 															{row.consistency}
 														</span>
 													</td>
-													<td
-														className="px-3 py-3 font-mono text-xs text-indigo-800 whitespace-nowrap bg-indigo-50/40"
-														title={timing.startTime || ""}
-													>
+													<td className="px-3 py-3 font-mono text-xs text-sky-800 whitespace-nowrap bg-sky-50/40">
 														{formatTimestampLocal(timing.startTime)}
 													</td>
-													<td
-														className="px-3 py-3 font-mono text-xs text-indigo-800 whitespace-nowrap bg-indigo-50/40"
-														title={timing.endTime || ""}
-													>
+													<td className="px-3 py-3 font-mono text-xs text-sky-800 whitespace-nowrap bg-sky-50/40">
 														{formatTimestampLocal(timing.endTime)}
 													</td>
-													<td
-														className="px-3 py-3 font-mono text-xs font-semibold text-purple-800 whitespace-nowrap bg-purple-50/40"
-														title={`Measured via ${timing.timingSource}`}
-													>
+													<td className="px-3 py-3 font-mono text-xs font-semibold text-violet-800 whitespace-nowrap bg-violet-50/40">
 														{formatDuration(timing.durationMs)}
-														{timing.timingSource === "call" && (
-															<span className="ml-1 text-[10px] font-normal text-gray-400">
-																(call)
-															</span>
-														)}
 													</td>
 													<td className="px-3 py-3 whitespace-nowrap">
 														<button
@@ -855,7 +850,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 											{taskEvaluation.status}
 										</strong>{" "}
 										({taskEvaluation.completedSteps}/
-										{taskEvaluation.totalSteps} steps succeeded • MPS:{" "}
+										{taskEvaluation.totalSteps} steps succeeded • Max Progress Score:{" "}
 										{taskEvaluation.mps.toFixed(1)}%)
 									</span>
 									<span className="font-mono">

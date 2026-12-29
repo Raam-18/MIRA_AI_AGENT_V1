@@ -1,11 +1,10 @@
-export const CALCULATION_VERSION = "1.0.0";
+export const CALCULATION_VERSION = "2.0.0";
 export const EVALUATION_LOG_KEY = "isaa_evaluation_log_v1";
 
 export type TaskStatus = "SUCCESS" | "FAILED" | "IN_PROGRESS";
 export type StepStatus = "SUCCESS" | "FAILED" | "IN_PROGRESS";
 export type ExecutionMode = "SEQUENTIAL" | "PARALLEL";
-export type TimingSource = "stream" | "call" | "fallback";
-export type FlowName = "CustomFlow" | "ObjActSeq";
+export type FlowName = "CustomFlow" | "ObjActSeq" | "SeqParallelo";
 
 export interface StepTiming {
 	startTime: string | null;
@@ -13,7 +12,6 @@ export interface StepTiming {
 	startMs: number | null;
 	endMs: number | null;
 	durationMs: number | null;
-	timingSource: TimingSource;
 }
 
 export interface StepEvent {
@@ -34,10 +32,10 @@ export interface StepEvent {
 	classification?: string;
 	consistency?: string;
 	objectsInvolved?: string[];
+	actionObject?: string;
 	outputReference?: string;
 	error?: string;
 	retryCount?: number;
-	timingSource: TimingSource;
 }
 
 export interface TaskEvaluation {
@@ -45,17 +43,19 @@ export interface TaskEvaluation {
 	taskId: string;
 	flowName: FlowName;
 	model: string;
-	taskCategory?: string;
+	taskCategory?: string; // Task Domain
+	actionObject?: string; // Primary Action / Object summary
 	taskName: string;
 	goalDefinition: string;
-	totalSteps: number; // TT
-	completedSteps: number; // ST
-	mps: number; // 0-100
+	totalSteps: number; // TT (n)
+	subtaskCount: number; // n - 1
+	completedSteps: number; // actual completed steps (for MPS & binary status)
+	mps: number; // 0-100 (Max Progress Score)
 	taskStartTime: string | null; // UTC ISO 8601
 	taskEndTime: string | null; // UTC ISO 8601
 	taskStartMs: number | null;
 	taskEndMs: number | null;
-	teMs: number | null; // Task End - Task Start (ms)
+	teMs: number | null; // Task End - Task Start (ms internally)
 	csPerSec: number | null; // MPS / TE(s)
 	csPerMin: number | null; // MPS / TE(min)
 	status: TaskStatus;
@@ -67,6 +67,7 @@ export interface TaskEvaluation {
 	usedFallback?: boolean;
 	reviewPhaseDurationMs?: number | null;
 	finalizeDurationMs?: number | null;
+	executionResult?: string;
 }
 
 export interface RequestSummary {
@@ -79,6 +80,34 @@ export interface RequestSummary {
 	completionRate: number | null; // CR (0-100), terminal tasks only
 	totalExecutionTimeMs: number | null; // Wall-clock max(end) - min(start)
 	averageCompletionTimeMs: number | null; // CT, successful tasks only
+}
+
+export interface SeqParallelAnalysisRecord {
+	requestId: string;
+	executionMode: "Sequential" | "Parallel";
+	taskName: string;
+	taskDomain: string;
+	actionObject: string;
+	totalTasks: number; // n
+	totalSubtasks: number; // n - 1
+	startTime: string | null;
+	endTime: string | null;
+	startMs: number | null;
+	endMs: number | null;
+	totalExecutionTimeMs: number | null; // internal ms, displayed in seconds
+	speed: number | null; // numeric MPS / TE(s)
+	maxProgressScore: number; // 0-100
+	taskStatus: TaskStatus;
+	executionResult: string;
+	steps: Array<{
+		step: number;
+		instruction: string;
+		classification: string;
+		actionObject: string;
+		dependsOn: string;
+		consistency: string;
+		status: StepStatus;
+	}>;
 }
 
 export const createRequestId = (prefix: string): string => {
@@ -98,6 +127,14 @@ export const toIsoUtc = (ms: number | null | undefined): string | null => {
 
 export const round2 = (value: number): number => {
 	return Math.round(value * 100) / 100;
+};
+
+/**
+ * Rule: If total tasks/steps is n, subtask count is always n - 1 (clamped >= 0).
+ */
+export const calculateSubtaskCount = (totalCount: number): number => {
+	if (!Number.isFinite(totalCount) || totalCount <= 0) return 0;
+	return Math.max(0, Math.floor(totalCount) - 1);
 };
 
 /**
@@ -122,8 +159,7 @@ export const calculateAS = (mpsValues: number[]): number => {
 };
 
 /**
- * Total Execution Time: TE = EndTime - StartTime (ms).
- * Corrected from legacy sheet formula (ST - ET) so durations are non-negative.
+ * Total Execution Time: TE = EndTime - StartTime (ms internally).
  */
 export const calculateTE = (
 	startMs: number | null | undefined,
@@ -170,9 +206,6 @@ export const calculateCS = (
 	return round2(mps / teInUnit);
 };
 
-/**
- * Task Completion Rate: CR = (N_s / N_t) * 100 across terminal tasks only.
- */
 export const calculateCR = (tasks: TaskEvaluation[]): number | null => {
 	const terminal = tasks.filter(
 		(t) => t.status === "SUCCESS" || t.status === "FAILED"
@@ -182,10 +215,6 @@ export const calculateCR = (tasks: TaskEvaluation[]): number | null => {
 	return round2((succeeded / terminal.length) * 100);
 };
 
-/**
- * Average Completion Time of Successful Tasks: CT = sum(TE_i for SUCCESS) / N_s.
- * Returns null (N/A) when N_s === 0.
- */
 export const calculateCT = (tasks: TaskEvaluation[]): number | null => {
 	const successful = tasks.filter(
 		(t) =>
@@ -262,12 +291,109 @@ export const hasDependencyOrderViolation = (
 	return dependencyIds.some((depId) => depId >= stepId);
 };
 
+/**
+ * Formats an Action Object summary string from objects and/or actions arrays.
+ */
+export const formatActionObject = (
+	actions?: string[] | string | null,
+	objects?: string[] | string | null
+): string => {
+	const toArr = (v?: string[] | string | null): string[] => {
+		if (!v) return [];
+		if (Array.isArray(v)) {
+			return v.map((x) => String(x).trim()).filter(Boolean);
+		}
+		return v
+			.split(/,\s*|\n/)
+			.map((x) => x.trim())
+			.filter(Boolean);
+	};
+	const unique = (arr: string[]) => Array.from(new Set(arr));
+	const actList = unique(toArr(actions));
+	const objList = unique(toArr(objects));
+
+	if (actList.length > 0 && objList.length > 0) {
+		return `${actList.join(", ")} → ${objList.join(", ")}`;
+	}
+	if (objList.length > 0) return objList.join(", ");
+	if (actList.length > 0) return actList.join(", ");
+	return "—";
+};
+
+/**
+ * Extracts a clean task name & separate domain from legacy or new TaskEvaluation records.
+ */
+export const getCleanTaskNameAndDomain = (
+	record: TaskEvaluation
+): { taskName: string; taskDomain: string } => {
+	let name = String(record.taskName || "").trim();
+	// Strip legacy "[CustomFlow | Domain]" prefixes if present in cached localStorage records
+	const prefixMatch = name.match(/^\[([^\]|]+)(?:\|\s*([^\]]+))?\]\s*(.*)$/);
+	let inferredDomain = "";
+	if (prefixMatch) {
+		inferredDomain = (prefixMatch[2] || "").trim();
+		name = (prefixMatch[3] || name).trim();
+	}
+	const domain =
+		(record.taskCategory || "").trim() ||
+		inferredDomain ||
+		inferTaskDomain(name);
+	return {
+		taskName: name || "Untitled Task",
+		taskDomain: domain || "General",
+	};
+};
+
+export const inferTaskDomain = (taskText: string): string => {
+	const lower = (taskText || "").toLowerCase();
+	if (
+		/\b(cook|bak|boil|fry|stir|cake|cookie|noodle|rice|coffee|tea|soup|salad|bread|recipe|ingredient|kitchen|oven|pot|pan)\b/.test(
+			lower
+		)
+	) {
+		return "Cooking";
+	}
+	if (
+		/\b(lab|ups|switch|beaker|acid|copper|sulfate|circuit|sensor|voltage|chemical|microscope|specimen|calibrat|oscilloscope)\b/.test(
+			lower
+		)
+	) {
+		return "Laboratory";
+	}
+	if (
+		/\b(react|code|deploy|git|server|api|app|software|database|npm|docker|python|node|website|bug|test)\b/.test(
+			lower
+		)
+	) {
+		return "Software & IT";
+	}
+	if (
+		/\b(clean|wash|sanitize|sweep|mop|tidy|vacuum|maintenance|repair|replace|inspect|filter|lubricat)\b/.test(
+			lower
+		)
+	) {
+		return "Maintenance";
+	}
+	if (
+		/\b(email|report|invoice|schedule|meeting|document|file|budget|approve|admin|office)\b/.test(
+			lower
+		)
+	) {
+		return "Office & Admin";
+	}
+	if (/\b(patient|medicine|nurse|doctor|health|clinic|bandage|steril)\b/.test(lower)) {
+		return "Healthcare";
+	}
+	return "General";
+};
+
 export const buildTaskEvaluation = (params: {
 	requestId: string;
 	taskId: string;
 	flowName: FlowName;
 	model: string;
 	taskCategory?: string;
+	actionObject?: string;
 	taskName: string;
 	goalDefinition: string;
 	steps: StepEvent[];
@@ -278,6 +404,7 @@ export const buildTaskEvaluation = (params: {
 	usedFallback?: boolean;
 	reviewPhaseDurationMs?: number | null;
 	finalizeDurationMs?: number | null;
+	executionResult?: string;
 }): TaskEvaluation => {
 	const {
 		requestId,
@@ -285,6 +412,7 @@ export const buildTaskEvaluation = (params: {
 		flowName,
 		model,
 		taskCategory,
+		actionObject,
 		taskName,
 		goalDefinition,
 		steps,
@@ -295,9 +423,11 @@ export const buildTaskEvaluation = (params: {
 		usedFallback = false,
 		reviewPhaseDurationMs = null,
 		finalizeDurationMs = null,
+		executionResult,
 	} = params;
 
 	const totalSteps = steps.length;
+	const subtaskCount = calculateSubtaskCount(totalSteps);
 	const completedSteps = Math.min(
 		steps.filter((s) => s.status === "SUCCESS").length,
 		totalSteps
@@ -310,6 +440,21 @@ export const buildTaskEvaluation = (params: {
 	const mandatorySteps = steps.filter((s) => s.mandatory !== false);
 	const failedMandatory = mandatorySteps.filter((s) => s.status !== "SUCCESS");
 
+	// Resolve task-level Action Object cleanly if not explicitly supplied
+	const derivedObjects = Array.from(
+		new Set(
+			steps.flatMap((s) =>
+				Array.isArray(s.objectsInvolved) ? s.objectsInvolved : []
+			)
+		)
+	);
+	const resolvedActionObject =
+		(actionObject || "").trim() ||
+		(derivedObjects.length > 0 ? derivedObjects.join(", ") : "—");
+
+	const resolvedDomain =
+		(taskCategory || "").trim() || inferTaskDomain(taskName);
+
 	let status: TaskStatus;
 	let successIndicator: 1 | 0 | null;
 	let goalVerificationStatus: "PASS" | "FAIL" | "PENDING";
@@ -320,15 +465,9 @@ export const buildTaskEvaluation = (params: {
 		successIndicator = null;
 		goalVerificationStatus = "PENDING";
 	} else {
-		if (taskError) {
-			reasons.push(taskError);
-		}
-		if (usedFallback) {
-			reasons.push("Fallback sample output used due to LLM failure");
-		}
-		if (totalSteps === 0) {
-			reasons.push("No executable steps were generated");
-		}
+		if (taskError) reasons.push(taskError);
+		if (usedFallback) reasons.push("Fallback sample output used due to LLM failure");
+		if (totalSteps === 0) reasons.push("No executable steps were generated");
 		if (failedMandatory.length > 0) {
 			const detail = failedMandatory
 				.map((s) =>
@@ -357,15 +496,24 @@ export const buildTaskEvaluation = (params: {
 		}
 	}
 
+	const defaultResult =
+		status === "SUCCESS"
+			? `All ${totalSteps} steps (${subtaskCount} subtasks) executed and verified successfully.`
+			: status === "FAILED"
+			? reasons.join(" | ") || "One or more mandatory steps failed verification."
+			: `Execution in progress (${completedSteps} of ${totalSteps} steps completed).`;
+
 	return {
 		requestId,
 		taskId,
 		flowName,
 		model,
-		taskCategory: taskCategory?.trim() || undefined,
+		taskCategory: resolvedDomain,
+		actionObject: resolvedActionObject,
 		taskName,
 		goalDefinition,
 		totalSteps,
+		subtaskCount,
 		completedSteps,
 		mps,
 		taskStartTime: toIsoUtc(taskStartMs),
@@ -384,6 +532,7 @@ export const buildTaskEvaluation = (params: {
 		usedFallback,
 		reviewPhaseDurationMs,
 		finalizeDurationMs,
+		executionResult: executionResult || defaultResult,
 	};
 };
 
@@ -429,6 +578,9 @@ export const computeRequestSummary = (
 	};
 };
 
+/**
+ * Standard 12-hour AM/PM time WITHOUT milliseconds (e.g., "01:26:15 PM").
+ */
 export const formatTimestampLocal = (
 	value: string | number | null | undefined
 ): string => {
@@ -441,24 +593,24 @@ export const formatTimestampLocal = (
 	const hh = String(hours12).padStart(2, "0");
 	const mm = String(date.getMinutes()).padStart(2, "0");
 	const ss = String(date.getSeconds()).padStart(2, "0");
-	const ms = String(date.getMilliseconds()).padStart(3, "0");
-	return `${hh}:${mm}:${ss}.${ms} ${period}`;
+	return `${hh}:${mm}:${ss} ${period}`;
 };
 
+/**
+ * Formats duration strictly in SECONDS ONLY ("s"). Never displays milliseconds ("ms").
+ */
 export const formatDuration = (ms: number | null | undefined): string => {
 	if (typeof ms !== "number" || !Number.isFinite(ms)) return "—";
-	if (ms < 0) return "0 ms";
-	if (ms < 1000) return `${Math.round(ms)} ms`;
-	if (ms < 60000) return `${(ms / 1000).toFixed(2)} s`;
-	return `${(ms / 60000).toFixed(2)} min`;
+	if (ms < 0) return "0.00 s";
+	return `${(ms / 1000).toFixed(2)} s`;
 };
 
-export const formatCS = (
-	csPerSec: number | null | undefined,
-	unit: "sec" | "min" = "sec"
-): string => {
-	if (typeof csPerSec !== "number" || !Number.isFinite(csPerSec)) return "N/A";
-	return `${csPerSec.toFixed(2)} %/${unit === "sec" ? "s" : "min"}`;
+/**
+ * Formats Speed (CS) strictly as a plain numeric value (no "%" or "/s").
+ */
+export const formatCS = (csValue: number | null | undefined): string => {
+	if (typeof csValue !== "number" || !Number.isFinite(csValue)) return "N/A";
+	return csValue.toFixed(2);
 };
 
 // --- Append-only localStorage persistence ---
@@ -504,7 +656,7 @@ export const clearEvaluationLog = (): void => {
 	}
 };
 
-// --- Excel Workbook Export (4-sheet SpreadsheetML XML with formulas) ---
+// --- Excel Workbook Helpers (SpreadsheetML XML with live formulas) ---
 
 const escapeXml = (value: unknown): string => {
 	return String(value ?? "")
@@ -527,8 +679,8 @@ const toExcelDateTime = (iso: string | null | undefined): string | null => {
 	if (!iso) return null;
 	const d = new Date(iso);
 	if (Number.isNaN(d.getTime())) return null;
-	// SpreadsheetML DateTime requires YYYY-MM-DDTHH:MM:SS.SSS without trailing Z
-	return d.toISOString().replace(/Z$/, "");
+	// Remove milliseconds for clean seconds-only Excel display
+	return d.toISOString().replace(/\.\d{3}Z$/, "");
 };
 
 const xmlCellStr = (val: unknown, styleId?: string): string => {
@@ -578,68 +730,168 @@ const headerRow = (titles: string[]): string => {
 	return `<Row>${titles.map((t) => xmlCellStr(t, "Header")).join("")}</Row>`;
 };
 
+const EXCEL_STYLES = ` <Styles>
+  <Style ss:ID="Default" ss:Name="Normal">
+   <Font ss:FontName="Calibri" ss:Size="10"/>
+  </Style>
+  <Style ss:ID="Title">
+   <Font ss:FontName="Calibri" ss:Size="13" ss:Bold="1" ss:Color="#FFFFFF"/>
+   <Interior ss:Color="#0F172A" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="SectionHeader">
+   <Font ss:FontName="Calibri" ss:Size="11" ss:Bold="1" ss:Color="#1E3A8A"/>
+   <Interior ss:Color="#E0E7FF" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="Label">
+   <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#1E293B"/>
+   <Interior ss:Color="#F1F5F9" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="Header">
+   <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#FFFFFF"/>
+   <Interior ss:Color="#1E3A8A" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="DateTime">
+   <NumberFormat ss:Format="yyyy-mm-dd hh:mm:ss AM/PM"/>
+  </Style>
+  <Style ss:ID="Num2">
+   <NumberFormat ss:Format="0.00"/>
+  </Style>
+  <Style ss:ID="StatusSuccess">
+   <Font ss:Bold="1" ss:Color="#166534"/>
+   <Interior ss:Color="#DCFCE7" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="StatusFailed">
+   <Font ss:Bold="1" ss:Color="#991B1B"/>
+   <Interior ss:Color="#FEE2E2" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="StatusPending">
+   <Font ss:Bold="1" ss:Color="#92400E"/>
+   <Interior ss:Color="#FEF3C7" ss:Pattern="Solid"/>
+  </Style>
+ </Styles>`;
+
+const triggerXmlDownload = (xml: string, filename: string): void => {
+	const blob = new Blob([xml], {
+		type: "application/vnd.ms-excel;charset=utf-8;",
+	});
+	const url = URL.createObjectURL(blob);
+	const link = document.createElement("a");
+	link.href = url;
+	link.download = filename;
+	document.body.appendChild(link);
+	link.click();
+	document.body.removeChild(link);
+	URL.revokeObjectURL(url);
+};
+
+/**
+ * ALL TASKS DATASET Excel Export (cleanly aligned, separate Task Name & Task Domain columns,
+ * subtasks = n - 1, seconds-only durations, no Timing Source, no last 3 unnecessary columns).
+ */
 export const generateEvaluationWorkbookXml = (
 	records: TaskEvaluation[]
 ): string => {
-	// Sheet 1: Evaluation_Log (matches Section 5.1 exact 17-column layout)
+	// Sheet 1: Evaluation_Log (16 clean aligned columns — last 3 unnecessary columns removed)
 	const evalHeaders = [
-		"Request ID",
-		"Task ID",
-		"Task Name / Goal",
-		"Total Steps (TT)",
-		"Completed Steps (ST)",
-		"Maximum Progress Score (MPS, %)",
-		"Average Progress Score (AS, %)",
-		"Task Start Time (ST)",
-		"Task End Time (ET)",
-		"Total Execution Time (TE, min)",
-		"Completion Speed (CS, %/min)",
-		"Task Status",
-		"Task Completion Rate (CR, %)",
-		"Average Completion Time (CT, min)",
-		"Mandatory Goal Verification",
-		"Failure Reason / Error",
-		"Calculation Version",
+		"Request ID", // A (1)
+		"Task ID", // B (2)
+		"Task Name", // C (3) — separate column
+		"Task Domain", // D (4) — separate column
+		"Flow", // E (5)
+		"Action Object", // F (6)
+		"Total Steps (TT)", // G (7)
+		"Subtasks (n - 1)", // H (8)
+		"Max Progress Score (%)", // I (9)
+		"Average Progress Score (AS, %)", // J (10)
+		"Task Start Time (ST)", // K (11)
+		"Task End Time (ET)", // L (12)
+		"Total Execution Time (TE, s)", // M (13) — seconds only
+		"Speed (CS)", // N (14) — numeric value only
+		"Task Status", // O (15)
+		"Task Completion Rate (CR, %)", // P (16)
+		"Average Completion Time (CT, s)", // Q (17)
 	];
 
 	const evalRows = records.map((r) => {
-		const teMin =
-			typeof r.teMs === "number" ? round2(r.teMs / 60000) : null;
+		const { taskName, taskDomain } = getCleanTaskNameAndDomain(r);
+		const subtasks = calculateSubtaskCount(r.totalSteps);
+		const teSec = typeof r.teMs === "number" ? round2(r.teMs / 1000) : null;
 		const reqTasks = records.filter((x) => x.requestId === r.requestId);
 		const summary = computeRequestSummary(reqTasks);
-		const ctMin =
-			typeof summary.averageCompletionTimeMs === "number"
-				? round2(summary.averageCompletionTimeMs / 60000)
+
+		// Average Completion Time (CT) calculated across ALL SUCCESS tasks in the same Task Domain
+		const normalizedDomain = taskDomain.trim().toLowerCase();
+		const domainSuccessfulTasks = records.filter(
+			(x) =>
+				getCleanTaskNameAndDomain(x).taskDomain.trim().toLowerCase() ===
+					normalizedDomain &&
+				x.status === "SUCCESS" &&
+				typeof x.teMs === "number" &&
+				Number.isFinite(x.teMs)
+		);
+		const domainCtSec =
+			domainSuccessfulTasks.length > 0
+				? round2(
+						domainSuccessfulTasks.reduce(
+							(acc, x) => acc + (x.teMs || 0),
+							0
+						) /
+							domainSuccessfulTasks.length /
+							1000
+				  )
 				: null;
+
+		const derivedActionObj =
+			(r.actionObject || "").trim() ||
+			Array.from(
+				new Set(
+					r.steps.flatMap((s) =>
+						Array.isArray(s.objectsInvolved) ? s.objectsInvolved : []
+					)
+				)
+			).join(", ") ||
+			"—";
 
 		return `<Row>${[
 			xmlCellStr(r.requestId),
 			xmlCellStr(r.taskId),
-			xmlCellStr(
-				`[${r.flowName}${r.taskCategory ? ` | ${r.taskCategory}` : ""}] ${
-					r.taskName
-				}`
-			),
+			xmlCellStr(taskName),
+			xmlCellStr(taskDomain),
+			xmlCellStr(r.flowName),
+			xmlCellStr(derivedActionObj),
 			xmlCellNum(r.totalSteps),
-			xmlCellNum(r.completedSteps),
-			// F: MPS = IFERROR(E/D*100,0)
-			xmlCellFormula("=IFERROR(RC[-1]/RC[-2]*100,0)", r.mps, "Num2"),
-			// G: AS = IFERROR(AVERAGEIF(A:A,A,F:F),0)
+			// H: Subtasks = n - 1
+			xmlCellFormula("=IF(RC[-1]>0,RC[-1]-1,0)", subtasks),
+			// I: Max Progress Score (numeric 0-100)
+			xmlCellNum(r.mps, "Num2"),
+			// J: AS = AVERAGEIF per Task Domain
 			xmlCellFormula(
-				"=IFERROR(AVERAGEIF(C1,RC1,C6),0)",
-				summary.averageProgressScore,
+				"=IFERROR(AVERAGEIF(C4,RC4,C9),0)",
+				round2(
+					records
+						.filter(
+							(x) =>
+								getCleanTaskNameAndDomain(x).taskDomain
+									.trim()
+									.toLowerCase() === normalizedDomain
+						)
+						.reduce((acc, x, _, arr) => acc + x.mps / arr.length, 0)
+				),
 				"Num2"
 			),
+			// K: Start Time (AM/PM, no ms)
 			xmlCellDateTime(r.taskStartTime),
+			// L: End Time (AM/PM, no ms)
 			xmlCellDateTime(r.taskEndTime),
-			// J: TE (min) = IF(OR(H="",I=""),"",(I-H)*1440)
+			// M: TE in seconds = (ET - ST) * 86400
 			xmlCellFormula(
-				'=IF(OR(RC[-2]="",RC[-1]=""),"",(RC[-1]-RC[-2])*1440)',
-				teMin,
-				"Num4"
+				'=IF(OR(RC[-2]="",RC[-1]=""),"",(RC[-1]-RC[-2])*86400)',
+				teSec,
+				"Num2"
 			),
-			// K: CS (%/min) = IFERROR(F/J,"")
-			xmlCellFormula('=IFERROR(RC[-5]/RC[-1],"")', r.csPerMin, "Num2"),
+			// N: Speed (CS) = MPS / TE(s) — numeric only
+			xmlCellFormula('=IFERROR(RC[-5]/RC[-1],"")', r.csPerSec, "Num2"),
+			// O: Task Status
 			xmlCellStr(
 				r.status,
 				r.status === "SUCCESS"
@@ -648,25 +900,22 @@ export const generateEvaluationWorkbookXml = (
 					? "StatusFailed"
 					: "StatusPending"
 			),
-			// M: CR = IFERROR(COUNTIFS(A:A,A,L:L,"SUCCESS")/COUNTIF(A:A,A)*100,0)
+			// P: CR (%)
 			xmlCellFormula(
-				'=IFERROR(COUNTIFS(C1,RC1,C12,"SUCCESS")/COUNTIF(C1,RC1)*100,0)',
+				'=IFERROR(COUNTIFS(C1,RC1,C15,"SUCCESS")/COUNTIF(C1,RC1)*100,0)',
 				summary.completionRate,
 				"Num2"
 			),
-			// N: CT = IFERROR(AVERAGEIFS(J:J,A:A,A,L:L,"SUCCESS"),"")
+			// Q: CT (s) — Average Completion Time of SUCCESS tasks in THIS Task Domain (Column D / C4)
 			xmlCellFormula(
-				'=IFERROR(AVERAGEIFS(C10,C1,RC1,C12,"SUCCESS"),"")',
-				ctMin,
-				"Num4"
+				'=IFERROR(AVERAGEIFS(C13,C4,RC4,C15,"SUCCESS"),"")',
+				domainCtSec,
+				"Num2"
 			),
-			xmlCellStr(r.goalVerificationStatus),
-			xmlCellStr(r.failureReason),
-			xmlCellStr(r.calculationVersion),
 		].join("")}</Row>`;
 	});
 
-	// Sheet 2: Overall_Performance (All-task overall averages + per-request summary)
+	// Sheet 2: Overall_Performance (seconds only, cross-sheet formulas aligned to new columns)
 	const overallSummary = computeRequestSummary(records);
 	const allStarts = records
 		.map((t) => t.taskStartMs)
@@ -678,14 +927,28 @@ export const generateEvaluationWorkbookXml = (
 		allStarts.length > 0 ? toIsoUtc(Math.min(...allStarts)) : null;
 	const overallEndIso =
 		allEnds.length > 0 ? toIsoUtc(Math.max(...allEnds)) : null;
-	const overallTetMin =
+	const overallTetSec =
 		typeof overallSummary.totalExecutionTimeMs === "number"
-			? round2(overallSummary.totalExecutionTimeMs / 60000)
+			? round2(overallSummary.totalExecutionTimeMs / 1000)
 			: null;
-	const overallCtMin =
+	const overallCtSec =
 		typeof overallSummary.averageCompletionTimeMs === "number"
-			? round2(overallSummary.averageCompletionTimeMs / 60000)
+			? round2(overallSummary.averageCompletionTimeMs / 1000)
 			: null;
+
+	const reqHeaders = [
+		"Scope / Request ID",
+		"Start Time",
+		"End Time",
+		"Total Tasks (n)",
+		"Subtasks (n - 1)",
+		"Successful Tasks",
+		"Failed Tasks",
+		"Average Progress Score (AS, %)",
+		"Task Completion Rate (CR, %)",
+		"Total Execution Time (TET, s)",
+		"Average Completion Time (CT, s)",
+	];
 
 	const overallRow = `<Row>${[
 		xmlCellStr("ALL TASKS (OVERALL AVERAGE)", "Header"),
@@ -696,49 +959,107 @@ export const generateEvaluationWorkbookXml = (
 			overallSummary.totalTaskCount
 		),
 		xmlCellFormula(
-			'=COUNTIF(Evaluation_Log!C12,"SUCCESS")',
+			"=IF(RC[-1]>0,RC[-1]-1,0)",
+			calculateSubtaskCount(overallSummary.totalTaskCount)
+		),
+		xmlCellFormula(
+			'=COUNTIF(Evaluation_Log!C15,"SUCCESS")',
 			overallSummary.successfulTaskCount
 		),
 		xmlCellFormula(
-			'=COUNTIF(Evaluation_Log!C12,"FAILED")',
+			'=COUNTIF(Evaluation_Log!C15,"FAILED")',
 			overallSummary.failedTaskCount
 		),
 		xmlCellFormula(
-			"=IFERROR(AVERAGE(Evaluation_Log!C6),0)",
+			"=IFERROR(AVERAGE(Evaluation_Log!C9),0)",
 			overallSummary.averageProgressScore,
 			"Num2"
 		),
 		xmlCellFormula(
-			'=IFERROR(COUNTIF(Evaluation_Log!C12,"SUCCESS")/COUNTIF(Evaluation_Log!C12,"<>IN_PROGRESS")*100,0)',
+			'=IFERROR(COUNTIF(Evaluation_Log!C15,"SUCCESS")/COUNTIF(Evaluation_Log!C15,"<>IN_PROGRESS")*100,0)',
 			overallSummary.completionRate,
 			"Num2"
 		),
 		xmlCellFormula(
-			'=IF(OR(RC[-7]="",RC[-6]=""),"",(RC[-6]-RC[-7])*1440)',
-			overallTetMin,
-			"Num4"
+			'=IF(OR(RC[-8]="",RC[-7]=""),"",(RC[-7]-RC[-8])*86400)',
+			overallTetSec,
+			"Num2"
 		),
 		xmlCellFormula(
-			'=IFERROR(AVERAGEIF(Evaluation_Log!C12,"SUCCESS",Evaluation_Log!C10),"")',
-			overallCtMin,
-			"Num4"
+			'=IFERROR(AVERAGEIF(Evaluation_Log!C15,"SUCCESS",Evaluation_Log!C13),"")',
+			overallCtSec,
+			"Num2"
 		),
 	].join("")}</Row>`;
 
-	const reqHeaders = [
-		"Scope / Request ID",
-		"Start Time",
-		"End Time",
-		"Total Tasks (NT)",
-		"Successful Tasks",
-		"Failed Tasks",
-		"Average Progress Score (AS, %)",
-		"Task Completion Rate (CR, %)",
-		"Total Execution Time (TET, min)",
-		"Average Completion Time (CT, min)",
-	];
-
 	const uniqueRequestIds = Array.from(new Set(records.map((r) => r.requestId)));
+	const uniqueDomains = Array.from(
+		new Set(records.map((r) => getCleanTaskNameAndDomain(r).taskDomain))
+	);
+	const domainSummaryRows = uniqueDomains.map((domain) => {
+		const domainTasks = records.filter(
+			(r) =>
+				getCleanTaskNameAndDomain(r).taskDomain.trim().toLowerCase() ===
+				domain.trim().toLowerCase()
+		);
+		const summary = computeRequestSummary(domainTasks);
+		const starts = domainTasks
+			.map((t) => t.taskStartMs)
+			.filter((n): n is number => typeof n === "number");
+		const ends = domainTasks
+			.map((t) => t.taskEndMs)
+			.filter((n): n is number => typeof n === "number");
+		const dStartIso = starts.length > 0 ? toIsoUtc(Math.min(...starts)) : null;
+		const dEndIso = ends.length > 0 ? toIsoUtc(Math.max(...ends)) : null;
+		const tetSec =
+			typeof summary.totalExecutionTimeMs === "number"
+				? round2(summary.totalExecutionTimeMs / 1000)
+				: null;
+		const ctSec =
+			typeof summary.averageCompletionTimeMs === "number"
+				? round2(summary.averageCompletionTimeMs / 1000)
+				: null;
+
+		return `<Row>${[
+			xmlCellStr(domain, "SectionHeader"),
+			xmlCellDateTime(dStartIso),
+			xmlCellDateTime(dEndIso),
+			xmlCellFormula("=COUNTIF(Evaluation_Log!C4,RC1)", summary.totalTaskCount),
+			xmlCellFormula(
+				"=IF(RC[-1]>0,RC[-1]-1,0)",
+				calculateSubtaskCount(summary.totalTaskCount)
+			),
+			xmlCellFormula(
+				'=COUNTIFS(Evaluation_Log!C4,RC1,Evaluation_Log!C15,"SUCCESS")',
+				summary.successfulTaskCount
+			),
+			xmlCellFormula(
+				'=COUNTIFS(Evaluation_Log!C4,RC1,Evaluation_Log!C15,"FAILED")',
+				summary.failedTaskCount
+			),
+			xmlCellFormula(
+				"=IFERROR(AVERAGEIF(Evaluation_Log!C4,RC1,Evaluation_Log!C9),0)",
+				summary.averageProgressScore,
+				"Num2"
+			),
+			xmlCellFormula(
+				'=IFERROR(COUNTIFS(Evaluation_Log!C4,RC1,Evaluation_Log!C15,"SUCCESS")/COUNTIFS(Evaluation_Log!C4,RC1,Evaluation_Log!C15,"<>IN_PROGRESS")*100,0)',
+				summary.completionRate,
+				"Num2"
+			),
+			xmlCellFormula(
+				'=IF(OR(RC[-8]="",RC[-7]=""),"",(RC[-7]-RC[-8])*86400)',
+				tetSec,
+				"Num2"
+			),
+			xmlCellFormula(
+				'=IFERROR(AVERAGEIFS(Evaluation_Log!C13,Evaluation_Log!C4,RC1,Evaluation_Log!C15,"SUCCESS"),"")',
+				ctSec,
+				"Num2"
+			),
+		].join("")}</Row>`;
+	});
+
 	const reqRows = uniqueRequestIds.map((reqId) => {
 		const reqTasks = records.filter((r) => r.requestId === reqId);
 		const summary = computeRequestSummary(reqTasks);
@@ -750,13 +1071,13 @@ export const generateEvaluationWorkbookXml = (
 			.filter((n): n is number => typeof n === "number");
 		const reqStartIso = starts.length > 0 ? toIsoUtc(Math.min(...starts)) : null;
 		const reqEndIso = ends.length > 0 ? toIsoUtc(Math.max(...ends)) : null;
-		const tetMin =
+		const tetSec =
 			typeof summary.totalExecutionTimeMs === "number"
-				? round2(summary.totalExecutionTimeMs / 60000)
+				? round2(summary.totalExecutionTimeMs / 1000)
 				: null;
-		const ctMin =
+		const ctSec =
 			typeof summary.averageCompletionTimeMs === "number"
-				? round2(summary.averageCompletionTimeMs / 60000)
+				? round2(summary.averageCompletionTimeMs / 1000)
 				: null;
 
 		return `<Row>${[
@@ -764,69 +1085,70 @@ export const generateEvaluationWorkbookXml = (
 			xmlCellDateTime(reqStartIso),
 			xmlCellDateTime(reqEndIso),
 			xmlCellNum(summary.totalTaskCount),
+			xmlCellFormula(
+				"=IF(RC[-1]>0,RC[-1]-1,0)",
+				calculateSubtaskCount(summary.totalTaskCount)
+			),
 			xmlCellNum(summary.successfulTaskCount),
 			xmlCellNum(summary.failedTaskCount),
 			xmlCellNum(summary.averageProgressScore, "Num2"),
-			xmlCellFormula("=IFERROR(RC[-3]/RC[-4]*100,0)", summary.completionRate, "Num2"),
+			xmlCellFormula("=IFERROR(RC[-3]/RC[-5]*100,0)", summary.completionRate, "Num2"),
 			xmlCellFormula(
-				'=IF(OR(RC[-7]="",RC[-6]=""),"",(RC[-6]-RC[-7])*1440)',
-				tetMin,
-				"Num4"
+				'=IF(OR(RC[-8]="",RC[-7]=""),"",(RC[-7]-RC[-8])*86400)',
+				tetSec,
+				"Num2"
 			),
-			xmlCellNum(ctMin, "Num4"),
+			xmlCellNum(ctSec, "Num2"),
 		].join("")}</Row>`;
 	});
 
-	// Sheet 3: Step_Log
+	// Sheet 3: Step_Log (seconds only, NO ms, NO Timing Source, NO last 3 unnecessary columns)
 	const stepHeaders = [
 		"Request ID",
 		"Task ID",
-		"Step ID",
-		"Step Description / Instruction",
+		"Task Name",
+		"Task Domain",
+		"Step #",
+		"Instruction",
 		"Classification / Type",
-		"Objects Involved",
+		"Action Object",
 		"Consistency",
-		"Execution Group / Stage",
-		"Execution Mode",
 		"Dependency IDs",
-		"Step Start Time (AM/PM)",
-		"Step End Time (AM/PM)",
-		"Step Duration (ms)",
-		"Step Duration (sec)",
+		"Step Start Time",
+		"Step End Time",
+		"Step Duration (s)",
 		"Step Status",
 		"Task Status",
-		"Output / Evidence Reference",
-		"Error / Retry Details",
-		"Mandatory?",
 	];
 
 	const stepRows: string[] = [];
 	records.forEach((r) => {
+		const { taskName, taskDomain } = getCleanTaskNameAndDomain(r);
 		r.steps.forEach((s) => {
 			const durSec =
 				typeof s.durationMs === "number" ? round2(s.durationMs / 1000) : null;
+			const stepActionObj =
+				(s.actionObject || "").trim() ||
+				(Array.isArray(s.objectsInvolved) && s.objectsInvolved.length > 0
+					? s.objectsInvolved.join(", ")
+					: r.actionObject || "—");
 			stepRows.push(
 				`<Row>${[
 					xmlCellStr(s.requestId),
 					xmlCellStr(s.taskId),
+					xmlCellStr(taskName),
+					xmlCellStr(taskDomain),
 					xmlCellNum(s.stepId),
 					xmlCellStr(s.description),
 					xmlCellStr(s.classification || "—"),
-					xmlCellStr(
-						Array.isArray(s.objectsInvolved) && s.objectsInvolved.length > 0
-							? s.objectsInvolved.join(", ")
-							: "—"
-					),
+					xmlCellStr(stepActionObj),
 					xmlCellStr(s.consistency || "—"),
-					xmlCellStr(s.parallelGroupId || "Stage 1"),
-					xmlCellStr(s.executionMode),
 					xmlCellStr(
 						s.dependencyIds.length > 0 ? s.dependencyIds.join(", ") : "None"
 					),
 					xmlCellDateTime(s.startTime),
 					xmlCellDateTime(s.endTime),
-					xmlCellNum(s.durationMs, "Num2"),
-					xmlCellNum(durSec, "Num4"),
+					xmlCellNum(durSec, "Num2"),
 					xmlCellStr(
 						s.status,
 						s.status === "SUCCESS"
@@ -843,14 +1165,6 @@ export const generateEvaluationWorkbookXml = (
 							? "StatusFailed"
 							: "StatusPending"
 					),
-					xmlCellStr(
-						s.outputReference ||
-							`${r.flowName}${r.taskCategory ? ` | ${r.taskCategory}` : ""} | ${
-								s.timingSource
-							}`
-					),
-					xmlCellStr(s.error || ""),
-					xmlCellStr(s.mandatory ? "YES" : "NO"),
 				].join("")}</Row>`
 			);
 		});
@@ -859,16 +1173,14 @@ export const generateEvaluationWorkbookXml = (
 	// Sheet 4: Definitions
 	const defHeaders = ["Metric / Field", "Formula / Rule", "Unit / Notes"];
 	const definitions: Array<[string, string, string]> = [
-		["MPS", "(ST / TT) * 100", "Percentage (0-100), clamped"],
-		["AS", "SUM(MPS_i) / NT", "Mean progress percentage across tasks"],
-		["TE", "Task End - Task Start", "Wall-clock duration (End minus Start)"],
-		["TET (Sequential)", "SUM(action durations)", "Non-overlapping actions"],
-		["TET (Parallel)", "MAX(action durations)", "Actions started together"],
-		["CS", "MPS / TE", "Percentage points per second or minute; N/A when TE=0"],
-		["Task Status", "SUCCESS if ALL mandatory steps pass; else FAILED", "IN_PROGRESS while running"],
-		["CR", "(Successful Tasks / Total Terminal Tasks) * 100", "Binary task success percentage"],
-		["CT", "SUM(TE of SUCCESS tasks) / Successful Tasks", "Mean elapsed time of successful tasks only; N/A if 0"],
-		["Calculation Version", CALCULATION_VERSION, "ISAA Evaluation Specification"],
+		["Subtasks", "n - 1", "Always Total Tasks/Steps minus 1"],
+		["Max Progress Score (MPS)", "(Completed Steps / Total Steps) * 100", "Percentage (0-100)"],
+		["Average Progress Score (AS)", "SUM(MPS_i) / NT", "Mean progress across tasks"],
+		["Total Execution Time (TE)", "Task End Time - Task Start Time", "Seconds (s)"],
+		["Speed (CS)", "Max Progress Score / TE (s)", "Numeric speed value"],
+		["Task Status", "SUCCESS if all steps pass; else FAILED", "IN_PROGRESS while running"],
+		["Task Completion Rate (CR)", "(Successful Tasks / Total Terminal Tasks) * 100", "Binary success percentage"],
+		["Average Completion Time (CT)", "AVERAGEIFS(TE, Task Domain, Domain, Status, \"SUCCESS\")", "Average per Task Domain (s)"],
 	];
 	const defRows = definitions.map(
 		([m, f, u]) =>
@@ -881,36 +1193,7 @@ export const generateEvaluationWorkbookXml = (
  xmlns:o="urn:schemas-microsoft-com:office:office"
  xmlns:x="urn:schemas-microsoft-com:office:excel"
  xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
- <Styles>
-  <Style ss:ID="Default" ss:Name="Normal">
-   <Font ss:FontName="Calibri" ss:Size="10"/>
-  </Style>
-  <Style ss:ID="Header">
-   <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#FFFFFF"/>
-   <Interior ss:Color="#1E3A8A" ss:Pattern="Solid"/>
-  </Style>
-  <Style ss:ID="DateTime">
-   <NumberFormat ss:Format="yyyy-mm-dd hh:mm:ss.000 AM/PM"/>
-  </Style>
-  <Style ss:ID="Num2">
-   <NumberFormat ss:Format="0.00"/>
-  </Style>
-  <Style ss:ID="Num4">
-   <NumberFormat ss:Format="0.0000"/>
-  </Style>
-  <Style ss:ID="StatusSuccess">
-   <Font ss:Bold="1" ss:Color="#166534"/>
-   <Interior ss:Color="#DCFCE7" ss:Pattern="Solid"/>
-  </Style>
-  <Style ss:ID="StatusFailed">
-   <Font ss:Bold="1" ss:Color="#991B1B"/>
-   <Interior ss:Color="#FEE2E2" ss:Pattern="Solid"/>
-  </Style>
-  <Style ss:ID="StatusPending">
-   <Font ss:Bold="1" ss:Color="#92400E"/>
-   <Interior ss:Color="#FEF3C7" ss:Pattern="Solid"/>
-  </Style>
- </Styles>
+${EXCEL_STYLES}
  <Worksheet ss:Name="Evaluation_Log">
   <Table>
    ${headerRow(evalHeaders)}
@@ -921,6 +1204,11 @@ export const generateEvaluationWorkbookXml = (
   <Table>
    ${headerRow(reqHeaders)}
    ${overallRow}
+   <Row></Row>
+   <Row>${xmlCellStr("AVERAGE BY TASK DOMAIN (CT, AS, CR)", "SectionHeader")}</Row>
+   ${domainSummaryRows.join("\n   ")}
+   <Row></Row>
+   <Row>${xmlCellStr("INDIVIDUAL REQUEST BREAKDOWN", "SectionHeader")}</Row>
    ${reqRows.join("\n   ")}
   </Table>
  </Worksheet>
@@ -939,26 +1227,48 @@ export const generateEvaluationWorkbookXml = (
 </Workbook>`;
 };
 
+/**
+ * INDIVIDUAL TASK REPORT Excel Export:
+ * - Includes Action Object, Task Name, Task Domain, Subtasks (n - 1), seconds only (no ms).
+ * - Excludes Execution Mode, Timing Source, and the last 3 unnecessary columns.
+ */
 export const generateSingleTaskWorkbookXml = (
 	record: TaskEvaluation
 ): string => {
+	const { taskName, taskDomain } = getCleanTaskNameAndDomain(record);
+	const subtasks = calculateSubtaskCount(record.totalSteps);
 	const teSec = typeof record.teMs === "number" ? round2(record.teMs / 1000) : null;
-	const teMin = typeof record.teMs === "number" ? round2(record.teMs / 60000) : null;
+	const actionObj =
+		(record.actionObject || "").trim() ||
+		Array.from(
+			new Set(
+				record.steps.flatMap((s) =>
+					Array.isArray(s.objectsInvolved) ? s.objectsInvolved : []
+				)
+			)
+		).join(", ") ||
+		"—";
 
 	const kvRow = (label: string, valueCell: string) =>
 		`<Row>${xmlCellStr(label, "Label")}${valueCell}</Row>`;
 
 	const metaRows = [
-		`<Row>${xmlCellStr("ISAA — PARTICULAR TASK EVALUATION REPORT", "Title")}${xmlCellStr("", "Title")}${xmlCellStr("", "Title")}${xmlCellStr("", "Title")}</Row>`,
+		`<Row>${xmlCellStr("ISAA — INDIVIDUAL TASK EVALUATION REPORT", "Title")}${xmlCellStr("", "Title")}${xmlCellStr("", "Title")}${xmlCellStr("", "Title")}</Row>`,
 		kvRow("Request ID", xmlCellStr(record.requestId)),
 		kvRow("Task ID", xmlCellStr(record.taskId)),
-		kvRow("Flow Name", xmlCellStr(record.flowName)),
-		kvRow("Task Category", xmlCellStr(record.taskCategory || "General Task")),
-		kvRow("Task / Prompt Description", xmlCellStr(record.taskName)),
-		kvRow("Goal Definition", xmlCellStr(record.goalDefinition)),
-		kvRow("LLM Model", xmlCellStr(record.model)),
+		kvRow("Task Name", xmlCellStr(taskName)),
+		kvRow("Task Domain", xmlCellStr(taskDomain)),
+		kvRow("Action Object", xmlCellStr(actionObj)),
+		kvRow("Flow", xmlCellStr(record.flowName)),
+		kvRow("Total Steps (TT)", xmlCellNum(record.totalSteps)),
+		kvRow("Subtasks (n - 1)", xmlCellNum(subtasks)),
+		kvRow("Max Progress Score (%)", xmlCellNum(record.mps, "Num2")),
+		kvRow("Task Start Time (ST)", xmlCellDateTime(record.taskStartTime)),
+		kvRow("Task End Time (ET)", xmlCellDateTime(record.taskEndTime)),
+		kvRow("Total Execution Time (TE, s)", xmlCellNum(teSec, "Num2")),
+		kvRow("Speed (CS)", xmlCellNum(record.csPerSec, "Num2")),
 		kvRow(
-			"Task Status (Binary Rule)",
+			"Task Status",
 			xmlCellStr(
 				record.status,
 				record.status === "SUCCESS"
@@ -968,66 +1278,46 @@ export const generateSingleTaskWorkbookXml = (
 					: "StatusPending"
 			)
 		),
-		kvRow("Total Steps (TT)", xmlCellNum(record.totalSteps)),
-		kvRow("Completed Steps (ST)", xmlCellNum(record.completedSteps)),
-		kvRow("Maximum Progress Score (MPS, %)", xmlCellNum(record.mps, "Num2")),
-		kvRow("Task Start Time (ST)", xmlCellDateTime(record.taskStartTime)),
-		kvRow("Task End Time (ET)", xmlCellDateTime(record.taskEndTime)),
-		kvRow("Total Execution Time (TE, ms)", xmlCellNum(record.teMs, "Num2")),
-		kvRow("Total Execution Time (TE, sec)", xmlCellNum(teSec, "Num2")),
-		kvRow("Total Execution Time (TE, min)", xmlCellNum(teMin, "Num4")),
-		kvRow("Completion Speed (CS, %/sec)", xmlCellNum(record.csPerSec, "Num2")),
-		kvRow("Completion Speed (CS, %/min)", xmlCellNum(record.csPerMin, "Num2")),
-		kvRow("Goal Verification", xmlCellStr(record.goalVerificationStatus)),
-		kvRow("Failure Reason / Error", xmlCellStr(record.failureReason || "None")),
-		kvRow("Calculation Version", xmlCellStr(record.calculationVersion)),
 		`<Row></Row>`,
-		`<Row>${xmlCellStr("COMPLETE STEP-BY-STEP EXECUTION & TIMING DETAILS", "SectionHeader")}</Row>`,
+		`<Row>${xmlCellStr("STEP-BY-STEP EXECUTION & TIMING DETAILS", "SectionHeader")}</Row>`,
 	].join("\n   ");
 
+	// NO Execution Mode, NO Timing Source, NO Step Duration (ms), NO last 3 unnecessary columns
 	const stepHeaders = [
 		"Step #",
-		"Instruction / Step Description",
+		"Instruction",
 		"Classification / Type",
+		"Action Object",
 		"Depends On",
-		"Objects Involved",
-		"Execution Mode",
 		"Consistency",
-		"Mandatory?",
-		"Step Start Time (AM/PM)",
-		"Step End Time (AM/PM)",
-		"Step Duration (ms)",
-		"Step Duration (sec)",
-		"Timing Source",
+		"Step Start Time",
+		"Step End Time",
+		"Step Duration (s)",
 		"Step Status",
 		"Task Status",
-		"Error / Completion Notes",
 	];
 
 	const stepDetailRows = record.steps
 		.map((s) => {
 			const durSec =
 				typeof s.durationMs === "number" ? round2(s.durationMs / 1000) : null;
+			const stepActionObj =
+				(s.actionObject || "").trim() ||
+				(Array.isArray(s.objectsInvolved) && s.objectsInvolved.length > 0
+					? s.objectsInvolved.join(", ")
+					: actionObj);
 			return `<Row>${[
 				xmlCellNum(s.stepId),
 				xmlCellStr(s.description),
 				xmlCellStr(s.classification || "—"),
+				xmlCellStr(stepActionObj),
 				xmlCellStr(
 					s.dependencyIds.length > 0 ? s.dependencyIds.join(", ") : "None"
 				),
-				xmlCellStr(
-					Array.isArray(s.objectsInvolved) && s.objectsInvolved.length > 0
-						? s.objectsInvolved.join(", ")
-						: "—"
-				),
-				xmlCellStr(s.executionMode),
 				xmlCellStr(s.consistency || "—"),
-				xmlCellStr(s.mandatory ? "YES" : "NO"),
 				xmlCellDateTime(s.startTime),
 				xmlCellDateTime(s.endTime),
-				xmlCellNum(s.durationMs, "Num2"),
-				xmlCellNum(durSec, "Num4"),
-				xmlCellStr(s.timingSource),
+				xmlCellNum(durSec, "Num2"),
 				xmlCellStr(
 					s.status,
 					s.status === "SUCCESS"
@@ -1044,52 +1334,43 @@ export const generateSingleTaskWorkbookXml = (
 						? "StatusFailed"
 						: "StatusPending"
 				),
-				xmlCellStr(
-					s.error ||
-						(s.status === "SUCCESS"
-							? "Completed successfully"
-							: "In progress")
-				),
 			].join("")}</Row>`;
 		})
 		.join("\n   ");
 
-	// Also include standard Evaluation_Log formula row & Definitions
 	const evalHeaders = [
 		"Request ID",
 		"Task ID",
-		"Task Name / Goal",
+		"Task Name",
+		"Task Domain",
+		"Action Object",
 		"Total Steps (TT)",
-		"Completed Steps (ST)",
-		"Maximum Progress Score (MPS, %)",
+		"Subtasks (n - 1)",
+		"Max Progress Score (%)",
 		"Task Start Time (ST)",
 		"Task End Time (ET)",
-		"Total Execution Time (TE, min)",
-		"Completion Speed (CS, %/min)",
+		"Total Execution Time (TE, s)",
+		"Speed (CS)",
 		"Task Status",
-		"Mandatory Goal Verification",
-		"Failure Reason / Error",
-		"Calculation Version",
 	];
+
 	const evalRow = `<Row>${[
 		xmlCellStr(record.requestId),
 		xmlCellStr(record.taskId),
-		xmlCellStr(
-			`[${record.flowName}${
-				record.taskCategory ? ` | ${record.taskCategory}` : ""
-			}] ${record.taskName}`
-		),
+		xmlCellStr(taskName),
+		xmlCellStr(taskDomain),
+		xmlCellStr(actionObj),
 		xmlCellNum(record.totalSteps),
-		xmlCellNum(record.completedSteps),
-		xmlCellFormula("=IFERROR(RC[-1]/RC[-2]*100,0)", record.mps, "Num2"),
+		xmlCellFormula("=IF(RC[-1]>0,RC[-1]-1,0)", subtasks),
+		xmlCellNum(record.mps, "Num2"),
 		xmlCellDateTime(record.taskStartTime),
 		xmlCellDateTime(record.taskEndTime),
 		xmlCellFormula(
-			'=IF(OR(RC[-2]="",RC[-1]=""),"",(RC[-1]-RC[-2])*1440)',
-			teMin,
-			"Num4"
+			'=IF(OR(RC[-2]="",RC[-1]=""),"",(RC[-1]-RC[-2])*86400)',
+			teSec,
+			"Num2"
 		),
-		xmlCellFormula('=IFERROR(RC[-4]/RC[-1],"")', record.csPerMin, "Num2"),
+		xmlCellFormula('=IFERROR(RC[-4]/RC[-1],"")', record.csPerSec, "Num2"),
 		xmlCellStr(
 			record.status,
 			record.status === "SUCCESS"
@@ -1098,9 +1379,6 @@ export const generateSingleTaskWorkbookXml = (
 				? "StatusFailed"
 				: "StatusPending"
 		),
-		xmlCellStr(record.goalVerificationStatus),
-		xmlCellStr(record.failureReason || ""),
-		xmlCellStr(record.calculationVersion),
 	].join("")}</Row>`;
 
 	return `<?xml version="1.0" encoding="UTF-8"?>
@@ -1109,48 +1387,7 @@ export const generateSingleTaskWorkbookXml = (
  xmlns:o="urn:schemas-microsoft-com:office:office"
  xmlns:x="urn:schemas-microsoft-com:office:excel"
  xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
- <Styles>
-  <Style ss:ID="Default" ss:Name="Normal">
-   <Font ss:FontName="Calibri" ss:Size="10"/>
-  </Style>
-  <Style ss:ID="Title">
-   <Font ss:FontName="Calibri" ss:Size="13" ss:Bold="1" ss:Color="#FFFFFF"/>
-   <Interior ss:Color="#0F172A" ss:Pattern="Solid"/>
-  </Style>
-  <Style ss:ID="SectionHeader">
-   <Font ss:FontName="Calibri" ss:Size="11" ss:Bold="1" ss:Color="#1E3A8A"/>
-   <Interior ss:Color="#E0E7FF" ss:Pattern="Solid"/>
-  </Style>
-  <Style ss:ID="Label">
-   <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#1E293B"/>
-   <Interior ss:Color="#F1F5F9" ss:Pattern="Solid"/>
-  </Style>
-  <Style ss:ID="Header">
-   <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#FFFFFF"/>
-   <Interior ss:Color="#1E1B4B" ss:Pattern="Solid"/>
-  </Style>
-  <Style ss:ID="DateTime">
-   <NumberFormat ss:Format="yyyy-mm-dd hh:mm:ss.000 AM/PM"/>
-  </Style>
-  <Style ss:ID="Num2">
-   <NumberFormat ss:Format="0.00"/>
-  </Style>
-  <Style ss:ID="Num4">
-   <NumberFormat ss:Format="0.0000"/>
-  </Style>
-  <Style ss:ID="StatusSuccess">
-   <Font ss:Bold="1" ss:Color="#166534"/>
-   <Interior ss:Color="#DCFCE7" ss:Pattern="Solid"/>
-  </Style>
-  <Style ss:ID="StatusFailed">
-   <Font ss:Bold="1" ss:Color="#991B1B"/>
-   <Interior ss:Color="#FEE2E2" ss:Pattern="Solid"/>
-  </Style>
-  <Style ss:ID="StatusPending">
-   <Font ss:Bold="1" ss:Color="#92400E"/>
-   <Interior ss:Color="#FEF3C7" ss:Pattern="Solid"/>
-  </Style>
- </Styles>
+${EXCEL_STYLES}
  <Worksheet ss:Name="Task_Report">
   <Table>
    ${metaRows}
@@ -1167,33 +1404,145 @@ export const generateSingleTaskWorkbookXml = (
 </Workbook>`;
 };
 
-export const downloadSingleTaskWorkbook = (record: TaskEvaluation): void => {
-	const xml = generateSingleTaskWorkbookXml(record);
-	const blob = new Blob([xml], {
-		type: "application/vnd.ms-excel;charset=utf-8;",
+/**
+ * SEQUENTIAL & PARALLEL FINAL ANALYSIS Excel Export:
+ * Contains actual execution records for Sequential and/or Parallel modes with all required fields.
+ */
+export const generateSeqParallelWorkbookXml = (
+	analyses: SeqParallelAnalysisRecord[]
+): string => {
+	const summaryHeaders = [
+		"Request ID",
+		"Execution Mode",
+		"Task Name",
+		"Task Domain",
+		"Action Object",
+		"Total Tasks (n)",
+		"Total Subtasks (n - 1)",
+		"Start Time",
+		"End Time",
+		"Total Execution Time (s)",
+		"Speed (CS)",
+		"Max Progress Score (%)",
+		"Task Status",
+		"Execution Result & Final Analysis",
+	];
+
+	const summaryRows = analyses.map((a) => {
+		const teSec =
+			typeof a.totalExecutionTimeMs === "number"
+				? round2(a.totalExecutionTimeMs / 1000)
+				: null;
+		return `<Row>${[
+			xmlCellStr(a.requestId),
+			xmlCellStr(a.executionMode),
+			xmlCellStr(a.taskName),
+			xmlCellStr(a.taskDomain),
+			xmlCellStr(a.actionObject || "—"),
+			xmlCellNum(a.totalTasks),
+			xmlCellFormula("=IF(RC[-1]>0,RC[-1]-1,0)", a.totalSubtasks),
+			xmlCellDateTime(a.startTime),
+			xmlCellDateTime(a.endTime),
+			xmlCellFormula(
+				'=IF(OR(RC[-2]="",RC[-1]=""),"",(RC[-1]-RC[-2])*86400)',
+				teSec,
+				"Num2"
+			),
+			xmlCellFormula('=IFERROR(RC[1]/RC[-1],"")', a.speed, "Num2"),
+			xmlCellNum(a.maxProgressScore, "Num2"),
+			xmlCellStr(
+				a.taskStatus,
+				a.taskStatus === "SUCCESS"
+					? "StatusSuccess"
+					: a.taskStatus === "FAILED"
+					? "StatusFailed"
+					: "StatusPending"
+			),
+			xmlCellStr(a.executionResult),
+		].join("")}</Row>`;
 	});
-	const url = URL.createObjectURL(blob);
-	const link = document.createElement("a");
-	link.href = url;
-	link.download = `ISAA_Task_${record.requestId}.xls`;
-	document.body.appendChild(link);
-	link.click();
-	document.body.removeChild(link);
-	URL.revokeObjectURL(url);
+
+	const stepHeaders = [
+		"Request ID",
+		"Execution Mode",
+		"Task Name",
+		"Task Domain",
+		"Step #",
+		"Instruction",
+		"Classification / Type",
+		"Action Object",
+		"Depends On",
+		"Consistency",
+		"Step Status",
+	];
+
+	const stepRows: string[] = [];
+	analyses.forEach((a) => {
+		a.steps.forEach((s) => {
+			stepRows.push(
+				`<Row>${[
+					xmlCellStr(a.requestId),
+					xmlCellStr(a.executionMode),
+					xmlCellStr(a.taskName),
+					xmlCellStr(a.taskDomain),
+					xmlCellNum(s.step),
+					xmlCellStr(s.instruction),
+					xmlCellStr(s.classification || "—"),
+					xmlCellStr(s.actionObject || a.actionObject || "—"),
+					xmlCellStr(s.dependsOn || "—"),
+					xmlCellStr(s.consistency || "—"),
+					xmlCellStr(
+						s.status,
+						s.status === "SUCCESS"
+							? "StatusSuccess"
+							: s.status === "FAILED"
+							? "StatusFailed"
+							: "StatusPending"
+					),
+				].join("")}</Row>`
+			);
+		});
+	});
+
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:o="urn:schemas-microsoft-com:office:office"
+ xmlns:x="urn:schemas-microsoft-com:office:excel"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+${EXCEL_STYLES}
+ <Worksheet ss:Name="Final_Analysis">
+  <Table>
+   ${headerRow(summaryHeaders)}
+   ${summaryRows.join("\n   ")}
+  </Table>
+ </Worksheet>
+ <Worksheet ss:Name="Step_Breakdown">
+  <Table>
+   ${headerRow(stepHeaders)}
+   ${stepRows.join("\n   ")}
+  </Table>
+ </Worksheet>
+</Workbook>`;
+};
+
+export const downloadSingleTaskWorkbook = (record: TaskEvaluation): void => {
+	triggerXmlDownload(
+		generateSingleTaskWorkbookXml(record),
+		`ISAA_Task_${record.requestId}.xls`
+	);
 };
 
 export const downloadEvaluationWorkbook = (
 	records: TaskEvaluation[],
-	filename = "ISAA_Overall_Performance.xls"
+	filename = "ISAA_All_Tasks_Dataset.xls"
 ): void => {
-	const xml = generateEvaluationWorkbookXml(records);
-	const blob = new Blob([xml], { type: "application/vnd.ms-excel;charset=utf-8;" });
-	const url = URL.createObjectURL(blob);
-	const link = document.createElement("a");
-	link.href = url;
-	link.download = filename;
-	document.body.appendChild(link);
-	link.click();
-	document.body.removeChild(link);
-	URL.revokeObjectURL(url);
+	triggerXmlDownload(generateEvaluationWorkbookXml(records), filename);
+};
+
+export const downloadSeqParallelWorkbook = (
+	analyses: SeqParallelAnalysisRecord[],
+	filename = "ISAA_SeqParallelo_Final_Analysis.xls"
+): void => {
+	triggerXmlDownload(generateSeqParallelWorkbookXml(analyses), filename);
 };

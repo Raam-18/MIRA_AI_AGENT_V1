@@ -54,7 +54,7 @@ Task: "${task}"
 **CRITICAL REQUIREMENT: Generate EXACTLY 5 to 6 steps only. Do not exceed 7 steps.**
 Output ONLY clean HTML with the following structure, without any markdown backticks:
 
-<div class="p-4 text-gray-800 font-sans space-y-6">
+<div class="p-4 text-gray-800 font-sans space-y-6" data-task-domain="CONCISE_1_TO_3_WORD_DOMAIN">
   <h2 class="text-2xl font-bold text-blue-700">🧠 Task: ${task}</h2>
   <p><strong>Sequencing Method:</strong> Sequential Completion Method<br>
   Complete each phase/item fully before proceeding to the next.</p>
@@ -153,7 +153,7 @@ Task: "${task}"
 **CRITICAL REQUIREMENT: Generate 5 to 6 concise steps total across 2 to 3 stages. Keep it concise. Do not exceed 7 steps.**
 Output ONLY clean HTML with the following structure, without any markdown backticks:
 
-<div class="p-6 bg-white text-gray-800 font-sans space-y-8">
+<div class="p-6 bg-white text-gray-800 font-sans space-y-8" data-task-domain="CONCISE_1_TO_3_WORD_DOMAIN">
   <p class="text-sm italic text-gray-600">
     Definition: Perform each action across all objects. Purpose-Driven Instructions now clearly state the intent.
   </p>
