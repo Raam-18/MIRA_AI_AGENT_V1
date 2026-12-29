@@ -1,11 +1,16 @@
-/api/env
-/node_modules
-frontend/.firebase/hosting.ZGlzdA.cache
-frontend/.firebase/hosting.ZGlzdA.cache
-frontend/firebase.json
-frontend/.firebase/hosting.ZGlzdA.cache
-
-# Environment variables
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+env/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+node_modules/
+dist/
+

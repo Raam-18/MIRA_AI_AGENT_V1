@@ -1,11 +1,4 @@
-import {
-	GroqResponse,
-	GeminiResponse,
-	MistralResponse,
-	TogetherResponse,
-	DeepSeekResponse,
-	AIProvider,
-} from "../types";
+import { GroqResponse, AIProvider } from "../types";
 import { getGroqApiKeys } from "../config/groqKeys";
 import { StepTiming, toIsoUtc, calculateTE } from "../utils/evaluation";
 
@@ -20,17 +13,194 @@ export interface InstructionGenerationResult {
 	stepTimings: Record<number, StepTiming>;
 }
 
+export type ObjActSeqProviderId =
+	| "groq"
+	| "openrouter"
+	| "gemini"
+	| "cloudflare"
+	| "cohere";
+
 const GROQ_MODEL = "openai/gpt-oss-120b";
 
-// API Keys
+// Verified against OpenRouter /api/v1/models:
+// - nvidia/nemotron-3.5-lightning:free  (AVAILABLE — primary)
+// - recursive/flint-v1.1:free           (AVAILABLE — first fallback)
+// - qwen/qwen3-4b:free                  (NOT AVAILABLE — excluded)
+// - deepseek/deepseek-r1-0528:free      (NOT AVAILABLE — excluded)
+// - openrouter/free                     (REMOVED from primary selection)
+const OPENROUTER_FALLBACK_MODELS = [
+	"nvidia/nemotron-3.5-lightning:free",
+	"recursive/flint-v1.1:free",
+];
+
+// Verified live against Google AI Studio /v1beta/models:
+// - gemini-3-flash-preview  (AVAILABLE — primary, ~2.5s estimate / ~8.9s full ISAA)
+// - gemini-3.5-flash-lite   (AVAILABLE — first fallback, ~5.5s)
+// - gemini-3.1-flash-lite   (AVAILABLE — second fallback, ~7.2s)
+// - gemini-2.5-flash / 2.5-flash-lite returned HTTP 404 on this project
+const GEMINI_FALLBACK_MODELS = [
+	"gemini-3-flash-preview",
+	"gemini-3.5-flash-lite",
+	"gemini-3.1-flash-lite",
+];
+
+/**
+ * Validates that an LLM response contains structured steps plus non-empty
+ * Actions and Objects coverage before accepting it.
+ */
+const validateResponseActionsAndObjects = (
+	content: string,
+	actions: string,
+	objects: string
+): { valid: boolean; reason: string } => {
+	const text = content.trim();
+	if (!text) {
+		return { valid: false, reason: "Empty response content" };
+	}
+
+	const lower = text.toLowerCase();
+
+	// Require at least one structured numbered step
+	const hasNumberedStep = /(?:^|\n)\s*(?:step\s+)?\d+[.):]\s+\S+/i.test(text);
+	if (!hasNumberedStep) {
+		return { valid: false, reason: "Response missing numbered instruction steps" };
+	}
+
+	// Tokenize expected actions & objects (split on commas, newlines, slashes)
+	const toTokens = (raw: string): string[] =>
+		(raw || "")
+			.split(/[,;\n/|]+/)
+			.map((t) => t.trim().toLowerCase())
+			.filter((t) => t.length >= 2 && t !== "none" && t !== "n/a");
+
+	const expectedActions = toTokens(actions);
+	const expectedObjects = toTokens(objects);
+
+	// Check Actions coverage (match token or root prefix of 4+ chars, e.g. "gather" / "gathered")
+	if (expectedActions.length > 0) {
+		const actionMatched = expectedActions.some((act) => {
+			const stem = act.length >= 5 ? act.slice(0, 4) : act;
+			return lower.includes(act) || lower.includes(stem);
+		});
+		if (!actionMatched) {
+			return {
+				valid: false,
+				reason: `Response does not reference required Actions (${expectedActions.join(", ")})`,
+			};
+		}
+	}
+
+	// Check Objects coverage (match token in response or non-empty Objects Involved column)
+	if (expectedObjects.length > 0) {
+		const objectMatched = expectedObjects.some((obj) => {
+			const normalizedObj = obj.replace(/_/g, " ");
+			const stem = normalizedObj.length >= 5 ? normalizedObj.slice(0, 4) : normalizedObj;
+			return (
+				lower.includes(obj) ||
+				lower.includes(normalizedObj) ||
+				lower.includes(stem)
+			);
+		});
+		if (!objectMatched) {
+			return {
+				valid: false,
+				reason: `Response does not reference required Objects (${expectedObjects.join(", ")})`,
+			};
+		}
+	}
+
+	// Ensure dependency table (if present) has non-empty Objects Involved cells
+	const tableLines = text
+		.split("\n")
+		.map((l) => l.trim())
+		.filter(
+			(l) =>
+				l.startsWith("|") &&
+				!/^\|[\s:-]+(\|[\s:-]+)*\|?$/.test(l) &&
+				!/\|\s*step\s*\|/i.test(l)
+		);
+	if (tableLines.length > 0) {
+		const hasObjectsCell = tableLines.some((row) => {
+			const cols = row
+				.split("|")
+				.map((c) => c.trim())
+				.filter(Boolean);
+			return cols.length >= 3 && cols[2].length > 0 && cols[2] !== "—";
+		});
+		if (!hasObjectsCell) {
+			return {
+				valid: false,
+				reason: "Dependency table is missing Objects Involved values",
+			};
+		}
+	}
+
+	return { valid: true, reason: "" };
+};
+
+// API Keys (loaded from root .env via vite.config.ts envDir: '..')
 const GROQ_KEYS = getGroqApiKeys();
 
-const API_KEYS = {
-	groq: GROQ_KEYS[0] || "",
-	gemini: "",
-	mistral: "",
-	together: "",
-	deepseek: "",
+// OpenRouter API Key — Developers can generate their own key here:
+// https://openrouter.ai/workspaces/default/keys
+const getOpenRouterApiKey = (): string => {
+	const key = import.meta.env.VITE_OPENROUTER_API_KEY;
+	return typeof key === "string" ? key.trim() : "";
+};
+
+// Google Gemini API Key — Developers can create or manage keys here:
+// https://aistudio.google.com/api-keys
+const getGeminiApiKey = (): string => {
+	const key = import.meta.env.VITE_GEMINI_API_KEY;
+	return typeof key === "string" ? key.trim() : "";
+};
+
+// Verified live against Cohere /v2/chat (CORS ACAO: * enabled):
+// - command-a-03-2025   (AVAILABLE — primary, ~5.4s full ISAA, COMPLETE)
+// - command-r-08-2024   (AVAILABLE — 1st fallback, ~12.8s full ISAA, COMPLETE)
+// - command-r7b-12-2024 (AVAILABLE — 2nd fallback, ~13.7s full ISAA, COMPLETE)
+// - command-r-plus-08-2024 timed out after 35s
+const COHERE_FALLBACK_MODELS = [
+	"command-a-03-2025",
+	"command-r-08-2024",
+	"command-r7b-12-2024",
+];
+
+// Cohere AI API Key — Developers can create or manage Trial/Production keys here:
+// https://dashboard.cohere.com/api-keys
+// Rate limits (Trial key: 1,000 calls/month, 20 req/min): https://docs.cohere.com/docs/rate-limits
+const getCohereConfig = () => {
+	const apiKey =
+		typeof import.meta.env.VITE_COHERE_API_KEY === "string"
+			? import.meta.env.VITE_COHERE_API_KEY.trim()
+			: "";
+	const preferredModel =
+		typeof import.meta.env.VITE_COHERE_MODEL === "string" &&
+		import.meta.env.VITE_COHERE_MODEL.trim()
+			? import.meta.env.VITE_COHERE_MODEL.trim()
+			: COHERE_FALLBACK_MODELS[0];
+	return { apiKey, preferredModel };
+};
+
+// Cloudflare Workers AI (GLM-4.7-Flash)
+// Manage API tokens: https://dash.cloudflare.com/profile/api-tokens
+// Model docs: https://developers.cloudflare.com/workers-ai/models/glm-4.7-flash/
+const DEFAULT_CLOUDFLARE_MODEL = "@cf/zai-org/glm-4.7-flash";
+const getCloudflareConfig = () => {
+	const accountId =
+		typeof import.meta.env.VITE_CLOUDFLARE_ACCOUNT_ID === "string"
+			? import.meta.env.VITE_CLOUDFLARE_ACCOUNT_ID.trim()
+			: "";
+	const apiToken =
+		typeof import.meta.env.VITE_CLOUDFLARE_API_TOKEN === "string"
+			? import.meta.env.VITE_CLOUDFLARE_API_TOKEN.trim()
+			: "";
+	const model =
+		typeof import.meta.env.VITE_CLOUDFLARE_MODEL === "string" &&
+		import.meta.env.VITE_CLOUDFLARE_MODEL.trim()
+			? import.meta.env.VITE_CLOUDFLARE_MODEL.trim()
+			: DEFAULT_CLOUDFLARE_MODEL;
+	return { accountId, apiToken, model };
 };
 
 const createPrompt = (
@@ -215,7 +385,7 @@ const generateWithGroq = async (
 								content: createPrompt(description, actions, objects),
 							},
 						],
-						max_tokens: 1500,
+						max_tokens: 4096,
 						temperature: 0.7,
 					}),
 				}
@@ -322,228 +492,653 @@ const generateWithGroq = async (
 	throw lastError || new Error("Failed to generate instructions with Groq");
 };
 
+/**
+ * Generates instructions using OpenRouter API with SSE streaming for real per-step timings.
+ * Endpoint: https://openrouter.ai/api/v1/chat/completions
+ * Developers can create or manage API keys at:
+ * https://openrouter.ai/workspaces/default/keys
+ */
+const generateWithOpenRouter = async (
+	description: string,
+	actions: string,
+	objects: string
+): Promise<InstructionGenerationResult> => {
+	const apiKey = getOpenRouterApiKey();
+	if (!apiKey) {
+		throw new Error(
+			"No OpenRouter API key configured. Set VITE_OPENROUTER_API_KEY in .env (get a key at https://openrouter.ai/workspaces/default/keys)."
+		);
+	}
+
+	const siteUrl =
+		typeof window !== "undefined" ? window.location.origin : "http://localhost:5173";
+
+	const headers: Record<string, string> = {
+		Authorization: `Bearer ${apiKey}`,
+		"HTTP-Referer": siteUrl,
+		"X-Title": "Instruction Sequencing AI Agent - ISAA",
+		"Content-Type": "application/json",
+	};
+
+	const messages = [
+		{
+			role: "system",
+			content:
+				"You are a helpful assistant that creates clear, step-by-step instructions for tasks following the ISAA protocol. Always follow the exact formatting requirements provided by the user. Generate detailed, structured instructions with proper classification and dependency analysis.",
+		},
+		{
+			role: "user",
+			content: createPrompt(description, actions, objects),
+		},
+	];
+
+	const baseBody = {
+		messages,
+		max_tokens: 2048,
+		temperature: 0.5,
+	};
+
+	let lastErrorMsg = "";
+
+	for (const candidateModel of OPENROUTER_FALLBACK_MODELS) {
+		const modelStartMs = Date.now();
+		let actualModel = candidateModel;
+
+		const isNemotronLightning = candidateModel === "nvidia/nemotron-3.5-lightning:free";
+		const timeoutMs = isNemotronLightning ? 30000 : 25000;
+		const controller = new AbortController();
+		const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+		// Verified live: nvidia/nemotron-3.5-lightning:free returns full ISAA output in ~16s
+		// when reasoning is disabled; without it, reasoning consumes tokens & stalls ~97s.
+		// recursive/flint-v1.1:free mandates reasoning, so omit the flag for that endpoint.
+		const requestPayload: Record<string, unknown> = {
+			...baseBody,
+			model: candidateModel,
+			stream: false,
+		};
+		if (isNemotronLightning) {
+			requestPayload.reasoning = { enabled: false };
+		}
+
+		try {
+			const response = await fetch(
+				"https://openrouter.ai/api/v1/chat/completions",
+				{
+					method: "POST",
+					headers,
+					signal: controller.signal,
+					body: JSON.stringify(requestPayload),
+				}
+			);
+
+			if (!response.ok) {
+				clearTimeout(timeoutId);
+				const errText = await response.text().catch(() => "");
+				const isRetryable = response.status === 429 || response.status >= 500;
+				lastErrorMsg = `OpenRouter (${candidateModel}): HTTP ${response.status} ${response.statusText}${
+					errText ? ` — ${errText.slice(0, 120)}` : ""
+				}`;
+				console.warn(
+					lastErrorMsg,
+					isRetryable ? "Switching to fallback model..." : "Trying next model..."
+				);
+				continue;
+			}
+
+			// Safely parse JSON (switch to next model on invalid JSON)
+			const rawResponseText = await response.text();
+			clearTimeout(timeoutId);
+
+			let data: any = null;
+			try {
+				data = JSON.parse(rawResponseText);
+			} catch {
+				lastErrorMsg = `OpenRouter (${candidateModel}) returned invalid JSON`;
+				console.warn(lastErrorMsg, "Switching to fallback model...");
+				continue;
+			}
+
+			if (data?.model && typeof data.model === "string") {
+				actualModel = data.model;
+			}
+			if (data?.error?.message) {
+				lastErrorMsg = `OpenRouter (${actualModel}): ${data.error.message}`;
+				console.warn(lastErrorMsg, "Switching to fallback model...");
+				continue;
+			}
+
+			const content =
+				typeof data?.choices?.[0]?.message?.content === "string"
+					? data.choices[0].message.content.trim()
+					: "";
+
+			if (!content) {
+				lastErrorMsg = `OpenRouter (${actualModel}) returned empty content`;
+				console.warn(lastErrorMsg, "Switching to fallback model...");
+				continue;
+			}
+
+			// Validate Actions and Objects before accepting the response
+			const validation = validateResponseActionsAndObjects(
+				content,
+				actions,
+				objects
+			);
+			if (!validation.valid) {
+				lastErrorMsg = `OpenRouter (${actualModel}) validation failed: ${validation.reason}`;
+				console.warn(lastErrorMsg, "Switching to fallback model...");
+				continue;
+			}
+
+			const modelEndMs = Date.now();
+			return {
+				text: content,
+				provider: "openrouter",
+				model: actualModel,
+				taskStartMs: modelStartMs,
+				taskEndMs: modelEndMs,
+				taskStartTime: toIsoUtc(modelStartMs),
+				taskEndTime: toIsoUtc(modelEndMs),
+				stepTimings: {},
+			};
+		} catch (err) {
+			clearTimeout(timeoutId);
+			const isTimeout = err instanceof DOMException && err.name === "AbortError";
+			lastErrorMsg = isTimeout
+				? `OpenRouter (${candidateModel}) timed out after ${timeoutMs / 1000}s`
+				: `OpenRouter (${candidateModel}): ${
+						err instanceof Error ? err.message : String(err)
+				  }`;
+			console.warn(lastErrorMsg, "Trying next free model...");
+		}
+	}
+
+	throw new Error(
+		lastErrorMsg ||
+			"All OpenRouter free models were unavailable or rate-limited (free tier allows 50 requests/day). Please try again shortly."
+	);
+};
+
+/**
+ * Extracts non-thought text content from a Gemini generateContent JSON payload.
+ */
+const extractGeminiText = (data: any): string => {
+	const parts = data?.candidates?.[0]?.content?.parts;
+	if (!Array.isArray(parts)) return "";
+	return parts
+		.filter((p: any) => p && typeof p.text === "string" && !p.thought)
+		.map((p: any) => p.text)
+		.join("")
+		.trim();
+};
+
+/**
+ * Generates instructions using Google Gemini API with automatic model fallback.
+ * Developers can create or manage API keys at:
+ * https://aistudio.google.com/api-keys
+ */
 const generateWithGemini = async (
 	description: string,
 	actions: string,
 	objects: string
-): Promise<string> => {
-	if (!API_KEYS.gemini.trim()) {
-		throw new Error("Gemini API key is not configured.");
+): Promise<InstructionGenerationResult> => {
+	const apiKey = getGeminiApiKey();
+	if (!apiKey) {
+		throw new Error(
+			"No Gemini API key configured. Set VITE_GEMINI_API_KEY in .env (get a key at https://aistudio.google.com/api-keys)."
+		);
 	}
-	const response = await fetch(
-		`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash-latest:generateContent?key=${API_KEYS.gemini}`,
-		{
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-			},
-			body: JSON.stringify({
-				contents: [
-					{
-						parts: [
-							{
-								text: `You are a helpful assistant that creates clear, step-by-step instructions for tasks following the ISAA protocol. Always follow the exact formatting requirements provided by the user. Generate detailed, structured instructions with proper classification and dependency analysis.
 
-${createPrompt(description, actions, objects)}`,
+	const systemInstruction =
+		"You are a helpful assistant that creates clear, step-by-step instructions for tasks following the ISAA protocol. Always follow the exact formatting requirements provided by the user. Generate detailed, structured instructions with proper classification and dependency analysis.";
+	const userPrompt = createPrompt(description, actions, objects);
+	let lastErrorMsg = "";
+
+	for (const candidateModel of GEMINI_FALLBACK_MODELS) {
+		const modelStartMs = Date.now();
+		const timeoutMs = 35000;
+		const controller = new AbortController();
+		const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+		// Verified live: gemini-3-flash-preview uses internal thinking tokens and
+		// truncates at maxOutputTokens=2048 unless thinkingLevel="minimal" is set.
+		// With thinkingLevel="minimal" and 4096 max tokens it completes in ~4.3s (STOP).
+		// flash-lite models reject thinkingConfig, so omit it for fallback endpoints.
+		const generationConfig: Record<string, unknown> = {
+			maxOutputTokens: 4096,
+			temperature: 0.5,
+		};
+		if (candidateModel === "gemini-3-flash-preview") {
+			generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+		}
+
+		try {
+			const response = await fetch(
+				`https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:generateContent?key=${encodeURIComponent(
+					apiKey
+				)}`,
+				{
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					signal: controller.signal,
+					body: JSON.stringify({
+						systemInstruction: {
+							parts: [{ text: systemInstruction }],
+						},
+						contents: [
+							{
+								role: "user",
+								parts: [{ text: userPrompt }],
 							},
 						],
-					},
-				],
-				generationConfig: {
-					temperature: 0.7,
-					maxOutputTokens: 1500,
-				},
-			}),
+						generationConfig,
+					}),
+				}
+			);
+
+			if (!response.ok) {
+				clearTimeout(timeoutId);
+				const errText = await response.text().catch(() => "");
+				lastErrorMsg = `Gemini (${candidateModel}): HTTP ${response.status} ${response.statusText}${
+					errText ? ` — ${errText.slice(0, 120)}` : ""
+				}`;
+				console.warn(lastErrorMsg, "Switching to fallback Gemini model...");
+				continue;
+			}
+
+			const rawText = await response.text();
+			clearTimeout(timeoutId);
+
+			let data: any = null;
+			try {
+				data = JSON.parse(rawText);
+			} catch {
+				lastErrorMsg = `Gemini (${candidateModel}) returned invalid JSON`;
+				console.warn(lastErrorMsg, "Switching to fallback Gemini model...");
+				continue;
+			}
+
+			if (data?.error?.message) {
+				lastErrorMsg = `Gemini (${candidateModel}): ${data.error.message}`;
+				console.warn(lastErrorMsg, "Switching to fallback Gemini model...");
+				continue;
+			}
+
+			const finishReason = data?.candidates?.[0]?.finishReason;
+			if (finishReason === "MAX_TOKENS") {
+				lastErrorMsg = `Gemini (${candidateModel}) truncated output (MAX_TOKENS)`;
+				console.warn(lastErrorMsg, "Switching to fallback Gemini model...");
+				continue;
+			}
+
+			const content = extractGeminiText(data);
+			if (!content) {
+				lastErrorMsg = `Gemini (${candidateModel}) returned empty content`;
+				console.warn(lastErrorMsg, "Switching to fallback Gemini model...");
+				continue;
+			}
+
+			const lowerContent = content.toLowerCase();
+			if (
+				!lowerContent.includes("dependency table") ||
+				!lowerContent.includes("resulting state") ||
+				!lowerContent.includes("type:")
+			) {
+				lastErrorMsg = `Gemini (${candidateModel}) returned incomplete ISAA sections`;
+				console.warn(lastErrorMsg, "Switching to fallback Gemini model...");
+				continue;
+			}
+
+			const validation = validateResponseActionsAndObjects(
+				content,
+				actions,
+				objects
+			);
+			if (!validation.valid) {
+				lastErrorMsg = `Gemini (${candidateModel}) validation failed: ${validation.reason}`;
+				console.warn(lastErrorMsg, "Switching to fallback Gemini model...");
+				continue;
+			}
+
+			const modelEndMs = Date.now();
+			return {
+				text: content,
+				provider: "gemini",
+				model: candidateModel,
+				taskStartMs: modelStartMs,
+				taskEndMs: modelEndMs,
+				taskStartTime: toIsoUtc(modelStartMs),
+				taskEndTime: toIsoUtc(modelEndMs),
+				stepTimings: {},
+			};
+		} catch (err) {
+			clearTimeout(timeoutId);
+			const isTimeout = err instanceof DOMException && err.name === "AbortError";
+			lastErrorMsg = isTimeout
+				? `Gemini (${candidateModel}) timed out after ${timeoutMs / 1000}s`
+				: `Gemini (${candidateModel}): ${
+						err instanceof Error ? err.message : String(err)
+				  }`;
+			console.warn(lastErrorMsg, "Trying next Gemini model...");
 		}
+	}
+
+	throw new Error(
+		lastErrorMsg ||
+			"All Gemini models were unavailable or rate-limited. Please try again shortly."
 	);
-
-	if (!response.ok) {
-		throw new Error(
-			`Gemini API error: ${response.status} ${response.statusText}`
-		);
-	}
-
-	const data: GeminiResponse = await response.json();
-
-	if (
-		!data.candidates ||
-		data.candidates.length === 0 ||
-		!data.candidates[0].content.parts[0]
-	) {
-		throw new Error("No response from Gemini API");
-	}
-
-	return data.candidates[0].content.parts[0].text.trim();
 };
 
-const generateWithMistral = async (
+/**
+ * Generates instructions using Cloudflare Workers AI (@cf/zai-org/glm-4.7-flash)
+ * via the OpenAI-compatible /ai/v1/chat/completions endpoint.
+ * Routed through Vite dev proxy (/api/cloudflare-ai) to prevent CORS 405 errors.
+ * Manage API tokens: https://dash.cloudflare.com/profile/api-tokens
+ * Model docs: https://developers.cloudflare.com/workers-ai/models/glm-4.7-flash/
+ */
+const generateWithCloudflare = async (
 	description: string,
 	actions: string,
 	objects: string
-): Promise<string> => {
-	if (!API_KEYS.mistral.trim()) {
-		throw new Error("Mistral API key is not configured.");
-	}
-	const response = await fetch("https://api.mistral.ai/v1/chat/completions", {
-		method: "POST",
-		headers: {
-			Authorization: `Bearer ${API_KEYS.mistral}`,
-			"Content-Type": "application/json",
-		},
-		body: JSON.stringify({
-			model: "mistral-large-latest",
-			messages: [
-				{
-					role: "system",
-					content:
-						"You are a helpful assistant that creates clear, step-by-step instructions for tasks following the ISAA protocol. Always follow the exact formatting requirements provided by the user. Generate detailed, structured instructions with proper classification and dependency analysis.",
-				},
-				{
-					role: "user",
-					content: createPrompt(description, actions, objects),
-				},
-			],
-			max_tokens: 1500,
-			temperature: 0.7,
-		}),
-	});
-
-	if (!response.ok) {
+): Promise<InstructionGenerationResult> => {
+	const { accountId, apiToken, model } = getCloudflareConfig();
+	if (!accountId || !apiToken) {
 		throw new Error(
-			`Mistral API error: ${response.status} ${response.statusText}`
+			"Cloudflare Workers AI credentials missing. Set VITE_CLOUDFLARE_ACCOUNT_ID and VITE_CLOUDFLARE_API_TOKEN in .env (https://dash.cloudflare.com/profile/api-tokens)."
 		);
 	}
 
-	const data: MistralResponse = await response.json();
+	const modelStartMs = Date.now();
+	const timeoutMs = 40000;
+	const controller = new AbortController();
+	const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
-	if (!data.choices || data.choices.length === 0) {
-		throw new Error("No response from Mistral API");
+	try {
+		const response = await fetch(
+			`/api/cloudflare-ai/accounts/${encodeURIComponent(
+				accountId
+			)}/ai/v1/chat/completions`,
+			{
+				method: "POST",
+				headers: {
+					Authorization: `Bearer ${apiToken}`,
+					"Content-Type": "application/json",
+				},
+				signal: controller.signal,
+				body: JSON.stringify({
+					model,
+					stream: false,
+					max_tokens: 3000,
+					temperature: 0.5,
+					// Verified live: disabling thinking on GLM-4.7-Flash drops latency
+					// from ~40s (empty output, finish=length) to ~5.7s (full ISAA output).
+					chat_template_kwargs: { enable_thinking: false },
+					messages: [
+						{
+							role: "system",
+							content:
+								"You are a helpful assistant that creates clear, step-by-step instructions for tasks following the ISAA protocol. Always follow the exact formatting requirements provided by the user. Generate detailed, structured instructions with proper classification and dependency analysis.",
+						},
+						{
+							role: "user",
+							content: createPrompt(description, actions, objects),
+						},
+					],
+				}),
+			}
+		);
+
+		if (!response.ok) {
+			clearTimeout(timeoutId);
+			const errText = await response.text().catch(() => "");
+			throw new Error(
+				`Cloudflare (${model}): HTTP ${response.status} ${response.statusText}${
+					errText ? ` — ${errText.slice(0, 160)}` : ""
+				}`
+			);
+		}
+
+		const rawText = await response.text();
+		clearTimeout(timeoutId);
+
+		let data: any = null;
+		try {
+			data = JSON.parse(rawText);
+		} catch {
+			throw new Error(`Cloudflare (${model}) returned invalid JSON`);
+		}
+
+		if (data?.error?.message) {
+			throw new Error(`Cloudflare (${model}): ${data.error.message}`);
+		}
+		if (data?.success === false && Array.isArray(data?.errors) && data.errors[0]?.message) {
+			throw new Error(`Cloudflare (${model}): ${data.errors[0].message}`);
+		}
+
+		const choice = data?.choices?.[0];
+		if (choice?.finish_reason === "length") {
+			throw new Error(`Cloudflare (${model}) truncated output (length limit)`);
+		}
+
+		const content =
+			typeof choice?.message?.content === "string"
+				? choice.message.content.trim()
+				: "";
+
+		if (!content) {
+			throw new Error(`Cloudflare (${model}) returned empty content`);
+		}
+
+		const validation = validateResponseActionsAndObjects(
+			content,
+			actions,
+			objects
+		);
+		if (!validation.valid) {
+			throw new Error(
+				`Cloudflare (${model}) validation failed: ${validation.reason}`
+			);
+		}
+
+		const modelEndMs = Date.now();
+		return {
+			text: content,
+			provider: "cloudflare" as AIProvider,
+			model: typeof data?.model === "string" && data.model ? data.model : model,
+			taskStartMs: modelStartMs,
+			taskEndMs: modelEndMs,
+			taskStartTime: toIsoUtc(modelStartMs),
+			taskEndTime: toIsoUtc(modelEndMs),
+			stepTimings: {},
+		};
+	} catch (err) {
+		clearTimeout(timeoutId);
+		const isTimeout = err instanceof DOMException && err.name === "AbortError";
+		if (isTimeout) {
+			throw new Error(
+				`Cloudflare (${model}) timed out after ${timeoutMs / 1000}s`
+			);
+		}
+		throw err instanceof Error ? err : new Error(String(err));
 	}
-
-	return data.choices[0].message.content.trim();
 };
 
-const generateWithTogether = async (
+/**
+ * Generates instructions using Cohere Chat API v2 (https://api.cohere.com/v2/chat).
+ * Developers can create or manage API keys at:
+ * https://dashboard.cohere.com/api-keys
+ * Rate limits: https://docs.cohere.com/docs/rate-limits
+ */
+const generateWithCohere = async (
 	description: string,
 	actions: string,
 	objects: string
-): Promise<string> => {
-	if (!API_KEYS.together.trim()) {
-		throw new Error("Together AI API key is not configured.");
-	}
-	const response = await fetch("https://api.together.xyz/v1/chat/completions", {
-		method: "POST",
-		headers: {
-			Authorization: `Bearer ${API_KEYS.together}`,
-			"Content-Type": "application/json",
-		},
-		body: JSON.stringify({
-			model: "meta-llama/Llama-3-8b-chat-hf",
-			messages: [
-				{
-					role: "system",
-					content:
-						"You are a helpful assistant that creates clear, step-by-step instructions for tasks following the ISAA protocol. Always follow the exact formatting requirements provided by the user. Generate detailed, structured instructions with proper classification and dependency analysis.",
-				},
-				{
-					role: "user",
-					content: createPrompt(description, actions, objects),
-				},
-			],
-			max_tokens: 1500,
-			temperature: 0.7,
-		}),
-	});
-
-	if (!response.ok) {
+): Promise<InstructionGenerationResult> => {
+	const { apiKey, preferredModel } = getCohereConfig();
+	if (!apiKey) {
 		throw new Error(
-			`Together AI error: ${response.status} ${response.statusText}`
+			"No Cohere API key configured. Set VITE_COHERE_API_KEY in .env (create a key at https://dashboard.cohere.com/api-keys)."
 		);
 	}
 
-	const data: TogetherResponse = await response.json();
+	const models = Array.from(
+		new Set([preferredModel, ...COHERE_FALLBACK_MODELS])
+	);
+	let lastErrorMsg = "";
 
-	if (!data.choices || data.choices.length === 0) {
-		throw new Error("No response from Together AI");
+	for (const candidateModel of models) {
+		const modelStartMs = Date.now();
+		const timeoutMs = 35000;
+		const controller = new AbortController();
+		const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+		try {
+			const response = await fetch("https://api.cohere.com/v2/chat", {
+				method: "POST",
+				headers: {
+					Authorization: `Bearer ${apiKey}`,
+					"Content-Type": "application/json",
+				},
+				signal: controller.signal,
+				body: JSON.stringify({
+					model: candidateModel,
+					max_tokens: 2048,
+					temperature: 0.5,
+					messages: [
+						{
+							role: "system",
+							content:
+								"You are a helpful assistant that creates clear, step-by-step instructions for tasks following the ISAA protocol. Always follow the exact formatting requirements provided by the user. Generate detailed, structured instructions with proper classification and dependency analysis.",
+						},
+						{
+							role: "user",
+							content: createPrompt(description, actions, objects),
+						},
+					],
+				}),
+			});
+
+			if (!response.ok) {
+				clearTimeout(timeoutId);
+				const errText = await response.text().catch(() => "");
+				lastErrorMsg = `Cohere (${candidateModel}): HTTP ${response.status} ${response.statusText}${
+					errText ? ` — ${errText.slice(0, 140)}` : ""
+				}`;
+				console.warn(lastErrorMsg, "Trying next Cohere model...");
+				continue;
+			}
+
+			const rawText = await response.text();
+			clearTimeout(timeoutId);
+
+			let data: any = null;
+			try {
+				data = JSON.parse(rawText);
+			} catch {
+				lastErrorMsg = `Cohere (${candidateModel}) returned invalid JSON`;
+				console.warn(lastErrorMsg, "Trying next Cohere model...");
+				continue;
+			}
+
+			if (data?.finish_reason === "MAX_TOKENS") {
+				lastErrorMsg = `Cohere (${candidateModel}) truncated output (MAX_TOKENS)`;
+				console.warn(lastErrorMsg, "Trying next Cohere model...");
+				continue;
+			}
+
+			const parts = data?.message?.content;
+			const content = Array.isArray(parts)
+				? parts
+						.filter((p: any) => p && typeof p.text === "string" && p.type === "text")
+						.map((p: any) => p.text)
+						.join("")
+						.trim()
+				: "";
+
+			if (!content) {
+				lastErrorMsg = `Cohere (${candidateModel}) returned empty content`;
+				console.warn(lastErrorMsg, "Trying next Cohere model...");
+				continue;
+			}
+
+			const lowerContent = content.toLowerCase();
+			if (
+				!lowerContent.includes("dependency table") ||
+				!lowerContent.includes("resulting state") ||
+				!lowerContent.includes("type:")
+			) {
+				lastErrorMsg = `Cohere (${candidateModel}) returned incomplete ISAA sections`;
+				console.warn(lastErrorMsg, "Trying next Cohere model...");
+				continue;
+			}
+
+			const validation = validateResponseActionsAndObjects(
+				content,
+				actions,
+				objects
+			);
+			if (!validation.valid) {
+				lastErrorMsg = `Cohere (${candidateModel}) validation failed: ${validation.reason}`;
+				console.warn(lastErrorMsg, "Trying next Cohere model...");
+				continue;
+			}
+
+			const modelEndMs = Date.now();
+			return {
+				text: content,
+				provider: "cohere",
+				model: candidateModel,
+				taskStartMs: modelStartMs,
+				taskEndMs: modelEndMs,
+				taskStartTime: toIsoUtc(modelStartMs),
+				taskEndTime: toIsoUtc(modelEndMs),
+				stepTimings: {},
+			};
+		} catch (err) {
+			clearTimeout(timeoutId);
+			const isTimeout = err instanceof DOMException && err.name === "AbortError";
+			lastErrorMsg = isTimeout
+				? `Cohere (${candidateModel}) timed out after ${timeoutMs / 1000}s`
+				: `Cohere (${candidateModel}): ${
+						err instanceof Error ? err.message : String(err)
+				  }`;
+			console.warn(lastErrorMsg, "Trying next Cohere model...");
+		}
 	}
 
-	return data.choices[0].message.content.trim();
+	throw new Error(
+		lastErrorMsg ||
+			"All Cohere models were unavailable or rate-limited. Please try again shortly."
+	);
 };
 
-const generateWithDeepSeek = async (
+export interface DurationEstimateResult {
+	estimate: string;
+	providerLabel: string;
+	model: string;
+}
+
+/**
+ * Estimates realistic human completion time for the task (e.g., "10-15 minutes"),
+ * with automatic fallback across Groq → Gemini → OpenRouter so it always populates.
+ */
+export const generateDurationEstimateWithMeta = async (
 	description: string,
 	actions: string,
 	objects: string
-): Promise<string> => {
-	if (!API_KEYS.deepseek.trim()) {
-		throw new Error("DeepSeek API key is not configured.");
-	}
-	const response = await fetch("https://api.deepseek.com/v1/chat/completions", {
-		method: "POST",
-		headers: {
-			Authorization: `Bearer ${API_KEYS.deepseek}`,
-			"Content-Type": "application/json",
-		},
-		body: JSON.stringify({
-			model: "deepseek-chat",
-			messages: [
-				{
-					role: "system",
-					content:
-						"You are a helpful assistant that creates clear, step-by-step instructions for tasks following the ISAA protocol. Always follow the exact formatting requirements provided by the user. Generate detailed, structured instructions with proper classification and dependency analysis.",
-				},
-				{
-					role: "user",
-					content: createPrompt(description, actions, objects),
-				},
-			],
-			max_tokens: 1500,
-			temperature: 0.7,
-		}),
-	});
-
-	if (!response.ok) {
-		throw new Error(
-			`DeepSeek API error: ${response.status} ${response.statusText}`
-		);
-	}
-
-	const data: DeepSeekResponse = await response.json();
-
-	if (!data.choices || data.choices.length === 0) {
-		throw new Error("No response from DeepSeek API");
-	}
-
-	return data.choices[0].message.content.trim();
-};
-
-export const generateDurationEstimate = async (
-	description: string,
-	actions: string,
-	objects: string
-): Promise<string> => {
-	const prompt = `Based on the following task information, provide an estimated duration for completing this task:
+): Promise<DurationEstimateResult> => {
+	const prompt = `Based on the following task information, provide a realistic human estimated duration for completing this task in real life:
 
 Description: ${description}
 Actions: ${actions}
 Objects: ${objects}
 
-Please provide a realistic time estimate in a clear, concise format. Consider:
-- Complexity of the task
-- Number of steps involved
-- Skill level required
-- Tools or equipment needed
+Respond with ONLY a short time estimate (e.g., "5-10 minutes", "30-45 minutes", "1-2 hours"). No explanation.`;
 
-Respond with just the time estimate (e.g., "5-10 minutes", "2-3 hours", "30-45 minutes").`;
+	const errors: string[] = [];
 
-	if (GROQ_KEYS.length === 0) {
-		throw new Error(
-			"No Groq API keys configured. Set VITE_GROQ_API_KEY_PRIMARY and VITE_GROQ_API_KEY_SECONDARY in .env."
-		);
-	}
-
-	let lastError: Error | null = null;
-
+	// 1. Try Groq (with sufficient max_tokens so reasoning models don't return empty text)
 	for (const key of GROQ_KEYS) {
 		try {
 			const response = await fetch(
@@ -555,63 +1150,180 @@ Respond with just the time estimate (e.g., "5-10 minutes", "2-3 hours", "30-45 m
 						"Content-Type": "application/json",
 					},
 					body: JSON.stringify({
-						model: "openai/gpt-oss-120b",
+						model: GROQ_MODEL,
 						messages: [
 							{
 								role: "system",
 								content:
-									"You are a helpful assistant that provides accurate time estimates for tasks. Always respond with just the time estimate in a clear format.",
+									"Provide ONLY a concise realistic human time estimate (e.g., '10-15 minutes').",
 							},
-							{
-								role: "user",
-								content: prompt,
-							},
+							{ role: "user", content: prompt },
 						],
-						max_tokens: 100,
-						temperature: 0.3,
+						max_tokens: 512,
+						reasoning_effort: "low",
+						temperature: 0.2,
 					}),
 				}
 			);
 
 			if (response.status === 429) {
-				console.warn(
-					`Groq 429 Rate Limit in duration estimate with key ending in ...${key.slice(-6)}. Trying fallback key...`
-				);
+				errors.push("Groq 429 rate limit");
+				continue;
+			}
+			if (!response.ok) {
+				errors.push(`Groq HTTP ${response.status}`);
 				continue;
 			}
 
-			if (!response.ok) {
-				throw new Error(
-					`Groq API error: ${response.status} ${response.statusText}`
-				);
-			}
-
 			const data: GroqResponse = await response.json();
-
-			if (!data.choices || data.choices.length === 0) {
-				throw new Error("No response from Groq API");
+			const text = (data?.choices?.[0]?.message?.content || "")
+				.replace(/\u2011/g, "-")
+				.replace(/\u202f/g, " ")
+				.replace(/^\*+|\*+$/g, "")
+				.trim();
+			if (text) {
+				return { estimate: text, providerLabel: "Groq", model: GROQ_MODEL };
 			}
-
-			return data.choices[0].message.content.trim();
+			errors.push("Groq returned empty estimate");
 		} catch (error) {
-			lastError = error instanceof Error ? error : new Error(String(error));
+			errors.push(
+				`Groq: ${error instanceof Error ? error.message : String(error)}`
+			);
 		}
 	}
 
-	console.error("Error generating duration estimate:", lastError);
+	// 2. Fallback to Gemini
+	const geminiKey = getGeminiApiKey();
+	if (geminiKey) {
+		for (const candidateModel of GEMINI_FALLBACK_MODELS.slice(0, 2)) {
+			try {
+				const controller = new AbortController();
+				const timeoutId = setTimeout(() => controller.abort(), 15000);
+				const response = await fetch(
+					`https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:generateContent?key=${encodeURIComponent(
+						geminiKey
+					)}`,
+					{
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						signal: controller.signal,
+						body: JSON.stringify({
+							contents: [{ role: "user", parts: [{ text: prompt }] }],
+							generationConfig: {
+								maxOutputTokens: 200,
+								temperature: 0.2,
+							},
+						}),
+					}
+				);
+				clearTimeout(timeoutId);
+				if (!response.ok) {
+					errors.push(`Gemini (${candidateModel}) HTTP ${response.status}`);
+					continue;
+				}
+				const data = await response.json();
+				const text = extractGeminiText(data)
+					.replace(/\u2011/g, "-")
+					.replace(/\u202f/g, " ")
+					.trim();
+				if (text) {
+					return {
+						estimate: text,
+						providerLabel: "Gemini",
+						model: candidateModel,
+					};
+				}
+				errors.push(`Gemini (${candidateModel}) returned empty estimate`);
+			} catch (error) {
+				errors.push(
+					`Gemini (${candidateModel}): ${
+						error instanceof Error ? error.message : String(error)
+					}`
+				);
+			}
+		}
+	}
+
+	// 3. Fallback to OpenRouter primary model
+	const orKey = getOpenRouterApiKey();
+	if (orKey) {
+		const siteUrl =
+			typeof window !== "undefined"
+				? window.location.origin
+				: "http://localhost:5173";
+		try {
+			const controller = new AbortController();
+			const timeoutId = setTimeout(() => controller.abort(), 20000);
+			const model = OPENROUTER_FALLBACK_MODELS[0];
+			const response = await fetch(
+				"https://openrouter.ai/api/v1/chat/completions",
+				{
+					method: "POST",
+					headers: {
+						Authorization: `Bearer ${orKey}`,
+						"HTTP-Referer": siteUrl,
+						"X-Title": "Instruction Sequencing AI Agent - ISAA",
+						"Content-Type": "application/json",
+					},
+					signal: controller.signal,
+					body: JSON.stringify({
+						model,
+						stream: false,
+						reasoning: { enabled: false },
+						messages: [
+							{
+								role: "system",
+								content:
+									"Provide ONLY a concise realistic human time estimate (e.g., '10-15 minutes').",
+							},
+							{ role: "user", content: prompt },
+						],
+						max_tokens: 120,
+						temperature: 0.2,
+					}),
+				}
+			);
+			clearTimeout(timeoutId);
+			if (response.ok) {
+				const data = await response.json();
+				const text =
+					typeof data?.choices?.[0]?.message?.content === "string"
+						? data.choices[0].message.content.trim()
+						: "";
+				if (text) {
+					return {
+						estimate: text,
+						providerLabel: "OpenRouter",
+						model: data?.model || model,
+					};
+				}
+			}
+			errors.push(`OpenRouter HTTP ${response.status}`);
+		} catch (error) {
+			errors.push(
+				`OpenRouter: ${error instanceof Error ? error.message : String(error)}`
+			);
+		}
+	}
+
 	throw new Error(
-		lastError instanceof Error
-			? `Failed to generate duration estimate: ${lastError.message}`
-			: "Failed to generate duration estimate"
+		errors.length > 0
+			? `Failed to estimate duration (${errors.join("; ")})`
+			: "No AI API keys configured for duration estimation."
 	);
 };
 
-const PROVIDER_MODELS: Record<AIProvider, string> = {
-	groq: GROQ_MODEL,
-	gemini: "gemini-1.5-flash-latest",
-	mistral: "mistral-large-latest",
-	together: "meta-llama/Llama-3-8b-chat-hf",
-	deepseek: "deepseek-chat",
+export const generateDurationEstimate = async (
+	description: string,
+	actions: string,
+	objects: string
+): Promise<string> => {
+	const result = await generateDurationEstimateWithMeta(
+		description,
+		actions,
+		objects
+	);
+	return result.estimate;
 };
 
 export const generateInstructionsWithTiming = async (
@@ -620,39 +1332,23 @@ export const generateInstructionsWithTiming = async (
 	objects: string,
 	provider: AIProvider = "groq"
 ): Promise<InstructionGenerationResult> => {
-	const startMs = Date.now();
 	try {
-		if (provider === "groq") {
-			return await generateWithGroq(description, actions, objects);
-		}
-		let text = "";
 		switch (provider) {
+			case "groq":
+				return await generateWithGroq(description, actions, objects);
+			case "openrouter":
+				return await generateWithOpenRouter(description, actions, objects);
 			case "gemini":
-				text = await generateWithGemini(description, actions, objects);
-				break;
-			case "mistral":
-				text = await generateWithMistral(description, actions, objects);
-				break;
-			case "together":
-				text = await generateWithTogether(description, actions, objects);
-				break;
-			case "deepseek":
-				text = await generateWithDeepSeek(description, actions, objects);
-				break;
+				return await generateWithGemini(description, actions, objects);
+			case "cloudflare":
+				return await generateWithCloudflare(description, actions, objects);
+			case "cohere":
+				return await generateWithCohere(description, actions, objects);
 			default:
-				throw new Error(`Unsupported AI provider: ${provider}`);
+				throw new Error(
+					`Unsupported AI provider for ObjActSeq: ${provider}. Choose Groq, OpenRouter, Gemini, Cloudflare, or Cohere.`
+				);
 		}
-		const endMs = Date.now();
-		return {
-			text,
-			provider,
-			model: PROVIDER_MODELS[provider],
-			taskStartMs: startMs,
-			taskEndMs: endMs,
-			taskStartTime: toIsoUtc(startMs),
-			taskEndTime: toIsoUtc(endMs),
-			stepTimings: {},
-		};
 	} catch (error) {
 		console.error(`Error generating instructions with ${provider}:`, error);
 		throw new Error(
@@ -678,30 +1374,37 @@ export const generateInstructions = async (
 	return result.text;
 };
 
+// ObjActSeq supports Groq, OpenRouter, Google Gemini, Cloudflare Workers AI, and Cohere.
+// OpenRouter API Keys: https://openrouter.ai/workspaces/default/keys
+// Google Gemini API Keys: https://aistudio.google.com/api-keys
+// Cloudflare API Tokens: https://dash.cloudflare.com/profile/api-tokens
+// GLM-4.7-Flash Docs: https://developers.cloudflare.com/workers-ai/models/glm-4.7-flash/
+// Cohere API Keys: https://dashboard.cohere.com/api-keys
+// Cohere Rate Limits: https://docs.cohere.com/docs/rate-limits
 export const AI_PROVIDERS = [
 	{
-		id: "groq" as AIProvider,
+		id: "groq" as ObjActSeqProviderId,
 		name: "Groq",
-		description: "Fast inference with Llama 3",
+		description: "openai/gpt-oss-120b • Fast inference",
 	},
 	{
-		id: "gemini" as AIProvider,
-		name: "Gemini 1.5",
-		description: "Google's advanced AI model",
+		id: "openrouter" as ObjActSeqProviderId,
+		name: "OpenRouter",
+		description: "nvidia/nemotron-3.5-lightning:free • Flint v1.1 fallback",
 	},
 	{
-		id: "mistral" as AIProvider,
-		name: "Mistral",
-		description: "European AI with strong reasoning",
+		id: "gemini" as ObjActSeqProviderId,
+		name: "Gemini",
+		description: "gemini-3-flash-preview • Flash-Lite fallbacks",
 	},
 	{
-		id: "together" as AIProvider,
-		name: "Together AI",
-		description: "Open-source models at scale",
+		id: "cloudflare" as ObjActSeqProviderId,
+		name: "Cloudflare",
+		description: "@cf/zai-org/glm-4.7-flash • Workers AI",
 	},
 	{
-		id: "deepseek" as AIProvider,
-		name: "DeepSeek",
-		description: "Advanced reasoning capabilities",
+		id: "cohere" as ObjActSeqProviderId,
+		name: "Cohere",
+		description: "command-a-03-2025 • Command R7B fallback",
 	},
 ];

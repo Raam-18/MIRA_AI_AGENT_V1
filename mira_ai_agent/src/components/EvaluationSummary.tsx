@@ -241,6 +241,7 @@ interface EvaluationSummaryProps {
 	onCompleteNextStep?: () => void;
 	onResetProgress?: () => void;
 	showProgressBar?: boolean;
+	compact?: boolean;
 	title?: string;
 }
 
@@ -252,6 +253,7 @@ export const EvaluationSummary: React.FC<EvaluationSummaryProps> = ({
 	onCompleteNextStep,
 	onResetProgress,
 	showProgressBar = false,
+	compact = false,
 	title = "Final Analysis",
 }) => {
 	const allTasksDataset = history.length > 0 ? history : [evaluation];
@@ -415,8 +417,12 @@ export const EvaluationSummary: React.FC<EvaluationSummaryProps> = ({
 					)}
 				</div>
 
-				{/* Refined Action & Object Pill Cards (previous clean chip style) */}
-				<div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+				{/* Refined Action & Object Pill Cards */}
+				<div
+					className={`grid gap-3.5 ${
+						compact ? "grid-cols-1" : "grid-cols-1 md:grid-cols-2"
+					}`}
+				>
 					<div className="bg-blue-50/40 rounded-xl p-3.5 border border-blue-100">
 						<div className="flex items-center gap-1.5 text-xs font-bold text-blue-800 mb-2">
 							<Zap className="w-3.5 h-3.5 text-blue-600" />
@@ -460,33 +466,39 @@ export const EvaluationSummary: React.FC<EvaluationSummaryProps> = ({
 					</div>
 				</div>
 
-				{/* Metrics Grid — clean previous card feel with distinct professional highlights */}
-				<div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
-					<div className="bg-slate-50/90 rounded-xl p-3 border border-slate-200">
-						<div className="text-[11px] font-medium text-slate-500 flex items-center gap-1">
-							<ListChecks className="w-3.5 h-3.5" />
-							Total Steps (TT)
+				{/* Metrics Grid — zero overlap in both compact multi-model and full-width views */}
+				<div
+					className={
+						compact
+							? "grid grid-cols-2 sm:grid-cols-3 gap-3"
+							: "grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3"
+					}
+				>
+					<div className="bg-slate-50/90 rounded-xl p-3 border border-slate-200 min-w-0">
+						<div className="text-[11px] font-medium text-slate-500 flex items-center gap-1 leading-tight">
+							<ListChecks className="w-3.5 h-3.5 flex-shrink-0" />
+							<span>Total Steps (TT)</span>
 						</div>
-						<div className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
+						<div className="text-lg font-bold text-slate-900 mt-1.5 tabular-nums whitespace-nowrap">
 							{evaluation.totalSteps}
 						</div>
 					</div>
 
-					<div className="bg-slate-50/90 rounded-xl p-3 border border-slate-200">
-						<div className="text-[11px] font-medium text-slate-500 flex items-center gap-1">
-							<GitBranch className="w-3.5 h-3.5" />
-							Subtasks (n - 1)
+					<div className="bg-slate-50/90 rounded-xl p-3 border border-slate-200 min-w-0">
+						<div className="text-[11px] font-medium text-slate-500 flex items-center gap-1 leading-tight">
+							<GitBranch className="w-3.5 h-3.5 flex-shrink-0" />
+							<span>Subtasks (n - 1)</span>
 						</div>
-						<div className="text-lg font-bold text-slate-900 mt-1 tabular-nums">
+						<div className="text-lg font-bold text-slate-900 mt-1.5 tabular-nums whitespace-nowrap">
 							{subtaskCount}
 						</div>
 					</div>
 
-					<div className="bg-gradient-to-br from-blue-50 to-indigo-50 rounded-xl p-3 border border-blue-300 shadow-xs">
-						<div className="text-[11px] font-semibold text-blue-700">
+					<div className="bg-gradient-to-br from-blue-50 to-indigo-50 rounded-xl p-3 border border-blue-300 shadow-xs min-w-0">
+						<div className="text-[11px] font-semibold text-blue-700 leading-tight">
 							Max Progress Score
 						</div>
-						<div className="text-lg font-extrabold text-blue-900 mt-1 flex items-center gap-1.5 tabular-nums">
+						<div className="text-lg font-extrabold text-blue-900 mt-1.5 flex items-center gap-1.5 tabular-nums whitespace-nowrap">
 							<span>{evaluation.mps.toFixed(1)}%</span>
 							{evaluation.totalSteps > 0 && evaluation.mps === 100 && (
 								<CheckCircle2
@@ -497,41 +509,41 @@ export const EvaluationSummary: React.FC<EvaluationSummaryProps> = ({
 						</div>
 					</div>
 
-					<div className="bg-sky-50/60 rounded-xl p-3 border border-sky-200">
-						<div className="text-[11px] font-medium text-sky-700">
-							Start Time (ST)
+					<div className="bg-gradient-to-br from-violet-50 to-purple-50 rounded-xl p-3 border border-violet-300 shadow-xs min-w-0">
+						<div className="text-[11px] font-semibold text-violet-700 flex items-center gap-1 leading-tight">
+							<Clock className="w-3.5 h-3.5 flex-shrink-0" />
+							<span>Total Time (TE)</span>
 						</div>
-						<div className="text-xs font-bold font-mono text-sky-900 mt-1.5 whitespace-nowrap">
-							{formatTimestampLocal(evaluation.taskStartTime)}
-						</div>
-					</div>
-
-					<div className="bg-sky-50/60 rounded-xl p-3 border border-sky-200">
-						<div className="text-[11px] font-medium text-sky-700">
-							End Time (ET)
-						</div>
-						<div className="text-xs font-bold font-mono text-sky-900 mt-1.5 whitespace-nowrap">
-							{formatTimestampLocal(evaluation.taskEndTime)}
-						</div>
-					</div>
-
-					<div className="bg-gradient-to-br from-violet-50 to-purple-50 rounded-xl p-3 border border-violet-300 shadow-xs">
-						<div className="text-[11px] font-semibold text-violet-700 flex items-center gap-1">
-							<Clock className="w-3.5 h-3.5" />
-							Total Time (TE)
-						</div>
-						<div className="text-lg font-extrabold text-violet-900 mt-1 tabular-nums">
+						<div className="text-lg font-extrabold text-violet-900 mt-1.5 tabular-nums whitespace-nowrap">
 							{formatDuration(evaluation.teMs)}
 						</div>
 					</div>
 
-					<div className="bg-gradient-to-br from-teal-50 to-emerald-50 rounded-xl p-3 border border-teal-300 shadow-xs">
-						<div className="text-[11px] font-semibold text-teal-700 flex items-center gap-1">
-							<Gauge className="w-3.5 h-3.5" />
-							Speed (CS)
+					<div className="bg-gradient-to-br from-teal-50 to-emerald-50 rounded-xl p-3 border border-teal-300 shadow-xs min-w-0">
+						<div className="text-[11px] font-semibold text-teal-700 flex items-center gap-1 leading-tight">
+							<Gauge className="w-3.5 h-3.5 flex-shrink-0" />
+							<span>Speed (CS)</span>
 						</div>
-						<div className="text-lg font-extrabold text-teal-900 mt-1 tabular-nums">
+						<div className="text-lg font-extrabold text-teal-900 mt-1.5 tabular-nums whitespace-nowrap">
 							{formatCS(evaluation.csPerSec)}
+						</div>
+					</div>
+
+					<div className="bg-sky-50/60 rounded-xl p-3 border border-sky-200 min-w-0">
+						<div className="text-[11px] font-medium text-sky-700 leading-tight">
+							Start Time (ST)
+						</div>
+						<div className="text-xs sm:text-sm font-bold font-mono text-sky-900 mt-2 whitespace-nowrap">
+							{formatTimestampLocal(evaluation.taskStartTime)}
+						</div>
+					</div>
+
+					<div className="bg-sky-50/60 rounded-xl p-3 border border-sky-200 min-w-0">
+						<div className="text-[11px] font-medium text-sky-700 leading-tight">
+							End Time (ET)
+						</div>
+						<div className="text-xs sm:text-sm font-bold font-mono text-sky-900 mt-2 whitespace-nowrap">
+							{formatTimestampLocal(evaluation.taskEndTime)}
 						</div>
 					</div>
 				</div>

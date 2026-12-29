@@ -62,7 +62,7 @@ export interface DeepSeekResponse {
 }
 
 
-export type AIProvider = 'groq' | 'gemini' | 'mistral' | 'together' | 'deepseek';
+export type AIProvider = 'groq' | 'openrouter' | 'gemini' | 'cloudflare' | 'cohere' | 'mistral' | 'together' | 'deepseek';
 
 export interface AIProviderOption {
   id: AIProvider;
