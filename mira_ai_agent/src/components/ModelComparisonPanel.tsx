@@ -20,10 +20,10 @@ const PROVIDER_LABELS: Record<
 	{ label: string; headerTextClass: string }
 > = {
 	groq: { label: "Groq", headerTextClass: "text-blue-700" },
-	openrouter: { label: "OpenRouter", headerTextClass: "text-teal-700" },
 	gemini: { label: "Gemini", headerTextClass: "text-purple-700" },
 	cloudflare: { label: "Cloudflare", headerTextClass: "text-orange-700" },
 	cohere: { label: "Cohere", headerTextClass: "text-rose-700" },
+	openrouter: { label: "OpenRouter", headerTextClass: "text-teal-700" },
 };
 
 interface ModelComparisonPanelProps {

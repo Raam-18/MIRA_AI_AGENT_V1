@@ -613,9 +613,9 @@ function Chat() {
 	};
 
 	return (
-		<div className="h-[calc(100vh-66px)] bg-gradient-to-br from-slate-50 via-white to-sky-50/50 flex flex-col">
+		<div className="h-[calc(100vh-65px)] bg-white flex flex-col min-h-0 overflow-hidden">
 			{/* Scrollable Chat Area */}
-			<div className="flex-1 overflow-y-auto">
+			<div className="flex-1 overflow-y-auto min-h-0">
 				<div className="max-w-6xl mx-auto p-4 sm:p-6">
 					{/* Messages */}
 					<div className="space-y-4 mb-6">
@@ -1205,15 +1205,15 @@ function Chat() {
 			</div>
 
 			{/* Fixed Input Area */}
-			<div className="border-t border-gray-200 p-4 bg-white/95 backdrop-blur flex-shrink-0 shadow-sm">
-				<div className="max-w-6xl mx-auto flex space-x-3">
+			<div className="border-t border-slate-200 px-4 py-4 bg-white flex-shrink-0">
+				<div className="max-w-3xl mx-auto flex items-center gap-3">
 					<div className="flex-1">
 						<textarea
 							value={inputValue}
 							onChange={(e) => setInputValue(e.target.value)}
 							onKeyPress={handleKeyPress}
-							placeholder="Enter your instruction (e.g., 'make cookie' or 'Verify UPS and approve switches in the laboratory.')"
-							className="w-full p-3 border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none bg-white shadow-sm text-sm"
+							placeholder="Enter your instruction (e.g., 'Verify UPS and approve switches in the laboratory.')"
+							className="w-full px-4 py-2.5 border border-slate-500/70 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-400 focus:border-emerald-500 resize-none bg-white text-sm text-slate-900 placeholder:text-slate-400"
 							rows="1"
 							disabled={isLoading || reviewMode}
 						/>
@@ -1221,10 +1221,10 @@ function Chat() {
 					<button
 						onClick={handleSendMessage}
 						disabled={!inputValue.trim() || isLoading || reviewMode}
-						className="bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-300 active:scale-95 text-white px-7 rounded-xl transition-all shadow-sm flex items-center justify-center"
+						className="bg-[#86efac] hover:bg-[#4ade80] disabled:bg-[#bbf7d0] disabled:opacity-70 active:scale-95 text-slate-900 px-7 py-2.5 rounded-lg transition-all flex items-center justify-center h-[42px]"
 						aria-label="Send instruction"
 					>
-						<Send className="w-5 h-5" />
+						<Send className="w-4 h-4" />
 					</button>
 				</div>
 			</div>

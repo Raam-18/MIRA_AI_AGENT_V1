@@ -380,8 +380,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 	);
 	const requestCounterRef = useRef(0);
 	const scrollContainerRef = useRef<HTMLDivElement>(null);
-	const topScrollbarRef = useRef<HTMLDivElement>(null);
-	const isSyncingScrollRef = useRef(false);
+	const isScrubbingRef = useRef(false);
 	const columnRefs = useRef<Partial<Record<ProviderId, HTMLDivElement | null>>>({});
 	const [scrollMetrics, setScrollMetrics] = useState({
 		scrollWidth: 0,
@@ -394,13 +393,26 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 		selectedModels.length > 0 ? selectedModels : ["groq"];
 	const isMultiModel = activeProviders.length > 1;
 
+	const getColumnScrollLeft = (prov: ProviderId): number => {
+		const el = scrollContainerRef.current;
+		const node = columnRefs.current[prov];
+		if (!el || !node) return 0;
+		const raw =
+			node.getBoundingClientRect().left -
+			el.getBoundingClientRect().left +
+			el.scrollLeft;
+		const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+		return Math.min(maxScroll, Math.max(0, raw));
+	};
+
 	const updateScrollState = () => {
 		const el = scrollContainerRef.current;
 		if (!el) return;
+		const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
 		setScrollMetrics({
 			scrollWidth: el.scrollWidth,
 			clientWidth: el.clientWidth,
-			scrollLeft: el.scrollLeft,
+			scrollLeft: Math.min(maxScroll, Math.max(0, el.scrollLeft)),
 		});
 
 		// Detect whichever model column is closest to the left edge of the viewport
@@ -409,7 +421,9 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 		for (const prov of activeProviders) {
 			const node = columnRefs.current[prov];
 			if (!node) continue;
-			const dist = Math.abs(node.offsetLeft - el.scrollLeft);
+			const dist = Math.abs(
+				node.getBoundingClientRect().left - el.getBoundingClientRect().left
+			);
 			if (dist < minDist) {
 				minDist = dist;
 				closest = prov;
@@ -418,31 +432,38 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 		if (closest) setActiveScrollModel(closest);
 	};
 
-	const handleTopScrollbarScroll = () => {
-		if (isSyncingScrollRef.current) return;
-		const top = topScrollbarRef.current;
-		const main = scrollContainerRef.current;
-		if (!top || !main) return;
-		isSyncingScrollRef.current = true;
-		main.scrollLeft = top.scrollLeft;
-		updateScrollState();
+	const handleScrubberChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+		const el = scrollContainerRef.current;
+		if (!el) return;
+		const nextLeft = Number(e.target.value);
+		isScrubbingRef.current = true;
+		// Instant direct pixel update — zero CSS smooth-scroll fighting or snap bounce
+		el.scrollLeft = nextLeft;
+		setScrollMetrics((prev) => ({
+			...prev,
+			scrollLeft: nextLeft,
+		}));
+		let closest: ProviderId | null = null;
+		let minDist = Infinity;
+		for (const prov of activeProviders) {
+			const node = columnRefs.current[prov];
+			if (!node) continue;
+			const dist = Math.abs(
+				node.getBoundingClientRect().left - el.getBoundingClientRect().left
+			);
+			if (dist < minDist) {
+				minDist = dist;
+				closest = prov;
+			}
+		}
+		if (closest) setActiveScrollModel(closest);
 		requestAnimationFrame(() => {
-			isSyncingScrollRef.current = false;
+			isScrubbingRef.current = false;
 		});
 	};
 
 	const handleMainCarouselScroll = () => {
-		if (isSyncingScrollRef.current) return;
-		const top = topScrollbarRef.current;
-		const main = scrollContainerRef.current;
-		if (!main) return;
-		if (top) {
-			isSyncingScrollRef.current = true;
-			top.scrollLeft = main.scrollLeft;
-			requestAnimationFrame(() => {
-				isSyncingScrollRef.current = false;
-			});
-		}
+		if (isScrubbingRef.current) return;
 		updateScrollState();
 	};
 
@@ -451,17 +472,18 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 		if (!el) return;
 		const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
 		if (maxScroll <= 4) return;
-		const delta = Math.max(420, Math.floor(el.clientWidth * 0.75));
+		const stepDelta = Math.max(420, Math.floor(el.clientWidth * 0.78));
 		// Smooth wrap-around rotation: at the end → rotate to start; at start → rotate to end
 		if (direction === "right" && el.scrollLeft >= maxScroll - 8) {
 			el.scrollTo({ left: 0, behavior: "smooth" });
 		} else if (direction === "left" && el.scrollLeft <= 8) {
 			el.scrollTo({ left: maxScroll, behavior: "smooth" });
 		} else {
-			el.scrollBy({
-				left: direction === "left" ? -delta : delta,
-				behavior: "smooth",
-			});
+			const target =
+				direction === "left"
+					? Math.max(0, el.scrollLeft - stepDelta)
+					: Math.min(maxScroll, el.scrollLeft + stepDelta);
+			el.scrollTo({ left: target, behavior: "smooth" });
 		}
 	};
 
@@ -476,11 +498,14 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 	};
 
 	const scrollToModel = (prov: ProviderId) => {
-		const node = columnRefs.current[prov];
-		if (node) {
-			node.scrollIntoView({ behavior: "smooth", inline: "start", block: "nearest" });
-			setActiveScrollModel(prov);
-		}
+		const el = scrollContainerRef.current;
+		if (!el) return;
+		// Scroll horizontally ONLY (never hijacks vertical page scroll)
+		el.scrollTo({
+			left: getColumnScrollLeft(prov),
+			behavior: "smooth",
+		});
+		setActiveScrollModel(prov);
 	};
 
 	// Keep synced top scrollbar width accurate across model toggles, loading, and resizes
@@ -887,80 +912,105 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 		0,
 		activeScrollModel ? activeProviders.indexOf(activeScrollModel) : 0
 	);
-	const showTopScrollTrack =
-		isMultiModel && scrollMetrics.scrollWidth > scrollMetrics.clientWidth + 4;
+	const maxScroll = Math.max(0, scrollMetrics.scrollWidth - scrollMetrics.clientWidth);
+	const showScrubber = isMultiModel && maxScroll > 4;
 
 	const renderHorizontalNavBar = (position: "top" | "bottom") => {
 		if (!isMultiModel) return null;
 		return (
 			<div
-				className={`flex flex-wrap items-center justify-between gap-2.5 bg-white/95 backdrop-blur rounded-xl border border-slate-200 px-3 py-2 shadow-sm ${
-					position === "top" ? "sticky top-2 z-20" : ""
+				className={`bg-white/95 backdrop-blur rounded-xl border border-slate-200 px-3 py-2.5 shadow-sm space-y-2 ${
+					position === "top" ? "sticky top-[70px] z-20" : ""
 				}`}
 			>
-				<div className="flex items-center gap-1.5 flex-wrap">
-					<span className="text-[11px] font-semibold text-slate-500 mr-1 whitespace-nowrap">
-						{currentModelIdx + 1} / {activeProviders.length}:
-					</span>
-					{activeProviders.map((prov) => {
-						const isActive = activeProviders[currentModelIdx] === prov;
-						return (
-							<button
-								key={`${position}-${prov}`}
-								type="button"
-								onClick={() => scrollToModel(prov)}
-								className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-all whitespace-nowrap ${
-									isActive
-										? `${PROVIDER_META[prov].pillClass} ring-2 ring-offset-1 ring-slate-300 shadow-xs`
-										: `${PROVIDER_META[prov].pillClass} opacity-80 hover:opacity-100`
-								}`}
-							>
-								{PROVIDER_META[prov].label}
-							</button>
-						);
-					})}
+				<div className="flex flex-wrap items-center justify-between gap-2.5">
+					<div className="flex items-center gap-1.5 flex-wrap">
+						<span className="text-[11px] font-semibold text-slate-500 mr-1 whitespace-nowrap">
+							{currentModelIdx + 1} / {activeProviders.length}:
+						</span>
+						{activeProviders.map((prov) => {
+							const isActive = activeProviders[currentModelIdx] === prov;
+							return (
+								<button
+									key={`${position}-${prov}`}
+									type="button"
+									onClick={() => scrollToModel(prov)}
+									className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-all whitespace-nowrap ${
+										isActive
+											? `${PROVIDER_META[prov].pillClass} ring-2 ring-offset-1 ring-slate-300 shadow-xs`
+											: `${PROVIDER_META[prov].pillClass} opacity-80 hover:opacity-100`
+									}`}
+								>
+									{PROVIDER_META[prov].label}
+								</button>
+							);
+						})}
+					</div>
+
+					<div className="flex items-center gap-1">
+						<button
+							type="button"
+							onClick={() => scrollToEdge("start")}
+							aria-label="Jump to first model"
+							title="Jump to start"
+							className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-medium transition-colors"
+						>
+							<ChevronsLeft className="w-3.5 h-3.5" />
+							<span className="hidden sm:inline">Start</span>
+						</button>
+						<button
+							type="button"
+							onClick={() => scrollModelsBy("left")}
+							aria-label="Scroll models left (wraps to end)"
+							title="Previous model (rotates left)"
+							className="p-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 shadow-xs transition-colors"
+						>
+							<ChevronLeft className="w-4 h-4" />
+						</button>
+						<button
+							type="button"
+							onClick={() => scrollModelsBy("right")}
+							aria-label="Scroll models right (wraps to start)"
+							title="Next model (rotates right)"
+							className="p-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 shadow-xs transition-colors"
+						>
+							<ChevronRight className="w-4 h-4" />
+						</button>
+						<button
+							type="button"
+							onClick={() => scrollToEdge("end")}
+							aria-label="Jump to last model"
+							title="Jump to end"
+							className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-medium transition-colors"
+						>
+							<span className="hidden sm:inline">End</span>
+							<ChevronsRight className="w-3.5 h-3.5" />
+						</button>
+					</div>
 				</div>
 
-				<div className="flex items-center gap-1">
-					<button
-						type="button"
-						onClick={() => scrollToEdge("start")}
-						aria-label="Jump to first model"
-						title="Jump to start"
-						className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-medium transition-colors"
-					>
-						<ChevronsLeft className="w-3.5 h-3.5" />
-						<span className="hidden sm:inline">Start</span>
-					</button>
-					<button
-						type="button"
-						onClick={() => scrollModelsBy("left")}
-						aria-label="Scroll models left (wraps to end)"
-						title="Previous model (rotates left)"
-						className="p-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 shadow-xs transition-colors"
-					>
-						<ChevronLeft className="w-4 h-4" />
-					</button>
-					<button
-						type="button"
-						onClick={() => scrollModelsBy("right")}
-						aria-label="Scroll models right (wraps to start)"
-						title="Next model (rotates right)"
-						className="p-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 shadow-xs transition-colors"
-					>
-						<ChevronRight className="w-4 h-4" />
-					</button>
-					<button
-						type="button"
-						onClick={() => scrollToEdge("end")}
-						aria-label="Jump to last model"
-						title="Jump to end"
-						className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-medium transition-colors"
-					>
-						<span className="hidden sm:inline">End</span>
-						<ChevronsRight className="w-3.5 h-3.5" />
-					</button>
-				</div>
+				{/* Butter-smooth horizontal drag scrubber (direct pixel sync, never stuck or snapping) */}
+				{showScrubber && (
+					<div className="flex items-center gap-2.5 pt-0.5">
+						<span className="text-[10px] font-medium text-slate-400 whitespace-nowrap select-none">
+							Slide
+						</span>
+						<input
+							type="range"
+							min={0}
+							max={Math.round(maxScroll)}
+							step={1}
+							value={Math.min(Math.round(maxScroll), Math.max(0, Math.round(scrollMetrics.scrollLeft)))}
+							onChange={handleScrubberChange}
+							onInput={handleScrubberChange as unknown as React.FormEventHandler<HTMLInputElement>}
+							aria-label={`${position} horizontal model slider`}
+							className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-grab active:cursor-grabbing accent-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-300"
+						/>
+						<span className="text-[10px] font-mono text-slate-400 w-9 text-right whitespace-nowrap select-none">
+							{maxScroll > 0 ? Math.round((scrollMetrics.scrollLeft / maxScroll) * 100) : 0}%
+						</span>
+					</div>
+				)}
 			</div>
 		);
 	};
@@ -990,20 +1040,8 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 				</div>
 			</div>
 
-			{/* Sticky Top Horizontal Rotation Controls (Start / Prev / Next / End + Jump Pills) */}
+			{/* Sticky Top Horizontal Rotation Controls + Smooth Slide Bar */}
 			{renderHorizontalNavBar("top")}
-
-			{/* Synced Top Horizontal Scrollbar Track */}
-			{showTopScrollTrack && (
-				<div
-					ref={topScrollbarRef}
-					onScroll={handleTopScrollbarScroll}
-					aria-label="Top horizontal model scrollbar"
-					className="w-full overflow-x-auto h-3.5 rounded-full bg-slate-100/80 border border-slate-200/80"
-				>
-					<div style={{ width: `${scrollMetrics.scrollWidth}px`, height: "1px" }} />
-				</div>
-			)}
 
 			{/* Full-Screen Single Model OR Smooth Horizontal-Scroll Carousel for 2–5+ Models */}
 			<div
@@ -1011,7 +1049,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 				onScroll={handleMainCarouselScroll}
 				className={
 					isMultiModel
-						? "flex overflow-x-auto gap-6 pb-4 items-start snap-x snap-mandatory scroll-smooth"
+						? "relative flex overflow-x-auto gap-6 pb-4 items-start"
 						: "w-full"
 				}
 			>
@@ -1019,8 +1057,8 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 					const run = runs[prov];
 					const colWidthClass = isMultiModel
 						? activeProviders.length === 2
-							? "w-[92vw] sm:w-[580px] xl:flex-1 xl:min-w-[580px] flex-shrink-0 snap-start"
-							: "w-[92vw] sm:w-[580px] lg:w-[600px] flex-shrink-0 snap-start"
+							? "w-[92vw] sm:w-[580px] xl:flex-1 xl:min-w-[580px] flex-shrink-0"
+							: "w-[92vw] sm:w-[580px] lg:w-[600px] flex-shrink-0"
 						: "w-full";
 					return (
 						<div

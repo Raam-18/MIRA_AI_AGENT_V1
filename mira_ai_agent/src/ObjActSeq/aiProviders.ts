@@ -1388,11 +1388,6 @@ export const AI_PROVIDERS = [
 		description: "openai/gpt-oss-120b • Fast inference",
 	},
 	{
-		id: "openrouter" as ObjActSeqProviderId,
-		name: "OpenRouter",
-		description: "nvidia/nemotron-3.5-lightning:free • Flint v1.1 fallback",
-	},
-	{
 		id: "gemini" as ObjActSeqProviderId,
 		name: "Gemini",
 		description: "gemini-3-flash-preview • Flash-Lite fallbacks",
@@ -1405,6 +1400,11 @@ export const AI_PROVIDERS = [
 	{
 		id: "cohere" as ObjActSeqProviderId,
 		name: "Cohere",
-		description: "command-a-03-2025 • Command R7B fallback",
+		description: "command-a-03-2025 • Command R & R7B fallbacks",
+	},
+	{
+		id: "openrouter" as ObjActSeqProviderId,
+		name: "OpenRouter",
+		description: "nvidia/nemotron-3.5-lightning:free • Flint v1.1 fallback",
 	},
 ];

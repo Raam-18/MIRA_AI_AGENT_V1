@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/cloudflare-ai/:path*",
+      "destination": "https://api.cloudflare.com/client/v4/:path*"
+    },
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

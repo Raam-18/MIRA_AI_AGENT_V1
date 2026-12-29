@@ -54,6 +54,17 @@ function App() {
 		});
 	}, []);
 
+	const allModelIds = AI_PROVIDERS.map((p) => p.id as ObjActSeqModelId);
+	const allSelected = selectedModels.length === allModelIds.length;
+
+	const handleToggleSelectAll = useCallback(() => {
+		setSelectedModels((prev) =>
+			prev.length === AI_PROVIDERS.length
+				? ["groq"]
+				: AI_PROVIDERS.map((p) => p.id as ObjActSeqModelId)
+		);
+	}, []);
+
 	const handleDataLoaded = useCallback((data: CSVRow[]) => {
 		setCsvData(data);
 		setSearcher(new CSVSearcher(data));
@@ -181,28 +192,39 @@ function App() {
 									</h2>
 								</div>
 
-								{/* Pre-Search Multi-Model Selector */}
+								{/* Pre-Search Multi-Model Selector (All 5 AI Providers) */}
 								<div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm space-y-2.5">
-									<div className="flex items-center justify-between gap-2">
+									<div className="flex flex-wrap items-center justify-between gap-2">
 										<span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
 											<Cpu className="w-3.5 h-3.5 text-indigo-600" />
-											Choose Model(s) Before Search
+											Choose Model(s) ({selectedModels.length} / {AI_PROVIDERS.length})
 										</span>
-										<span
-											className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
-												selectedModels.length > 1
-													? "bg-teal-50 text-teal-700 border border-teal-200"
-													: "bg-slate-100 text-slate-600 border border-slate-200"
-											}`}
-										>
-											{selectedModels.length > 1
-												? "Compare Mode"
-												: "Single Model"}
-										</span>
+										<div className="flex items-center gap-1.5">
+											<button
+												type="button"
+												onClick={handleToggleSelectAll}
+												className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition-colors"
+											>
+												{allSelected
+													? "Only Groq"
+													: `Select All (${AI_PROVIDERS.length})`}
+											</button>
+											<span
+												className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+													selectedModels.length > 1
+														? "bg-teal-50 text-teal-700 border border-teal-200"
+														: "bg-slate-100 text-slate-600 border border-slate-200"
+												}`}
+											>
+												{selectedModels.length > 1
+													? "Compare"
+													: "Single"}
+											</span>
+										</div>
 									</div>
 
 									<div className="grid grid-cols-1 gap-2">
-										{AI_PROVIDERS.map((provider) => {
+										{AI_PROVIDERS.map((provider, index) => {
 											const id = provider.id as ObjActSeqModelId;
 											const isChecked = selectedModels.includes(id);
 											const selectedStyle =
@@ -248,7 +270,7 @@ function App() {
 													</span>
 													<span className="min-w-0 flex-1">
 														<span className="block text-xs font-bold text-slate-900">
-															{provider.name}
+															{index + 1}. {provider.name}
 														</span>
 														<span className="block text-[10px] text-slate-500 leading-tight mt-0.5 truncate">
 															{provider.description}
@@ -324,7 +346,7 @@ function App() {
 												2. Select Model &amp; Search
 											</div>
 											<p className="text-xs text-slate-500">
-												Pick 1 to 5 models (Groq, OpenRouter, Gemini, Cloudflare, Cohere), then search your task.
+												Pick 1 to 5 models (Groq, Gemini, Cloudflare, Cohere, OpenRouter), then search your task.
 											</p>
 										</div>
 										<div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
