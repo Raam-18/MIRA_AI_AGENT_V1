@@ -35,31 +35,149 @@ export const getCategoryBadgeStyle = (category?: string): string => {
 		cat.includes("bak") ||
 		cat.includes("kitchen")
 	) {
-		return "bg-amber-50 text-amber-800 border-amber-300";
+		return "bg-gradient-to-r from-amber-500 to-orange-500 text-white border-amber-600/40 shadow-sm shadow-amber-200/80";
+	}
+	if (
+		cat.includes("manufact") ||
+		cat.includes("industr") ||
+		cat.includes("prod") ||
+		cat.includes("engin") ||
+		cat.includes("assembl") ||
+		cat.includes("fabric") ||
+		cat.includes("construct") ||
+		cat.includes("auto") ||
+		cat.includes("mech")
+	) {
+		return "bg-gradient-to-r from-violet-600 to-purple-600 text-white border-violet-700/40 shadow-sm shadow-violet-200/80";
 	}
 	if (
 		cat.includes("lab") ||
 		cat.includes("sci") ||
 		cat.includes("elec") ||
-		cat.includes("hard")
+		cat.includes("hard") ||
+		cat.includes("chem")
 	) {
-		return "bg-indigo-50 text-indigo-800 border-indigo-300";
+		return "bg-gradient-to-r from-indigo-500 to-blue-600 text-white border-indigo-700/40 shadow-sm shadow-indigo-200/80";
 	}
 	if (
 		cat.includes("soft") ||
 		cat.includes("it") ||
 		cat.includes("code") ||
-		cat.includes("tech")
+		cat.includes("tech") ||
+		cat.includes("data") ||
+		cat.includes("cyber")
 	) {
-		return "bg-cyan-50 text-cyan-800 border-cyan-300";
+		return "bg-gradient-to-r from-sky-500 to-cyan-600 text-white border-sky-600/40 shadow-sm shadow-sky-200/80";
 	}
-	if (cat.includes("clean") || cat.includes("maint") || cat.includes("repair")) {
-		return "bg-teal-50 text-teal-800 border-teal-300";
+	if (
+		cat.includes("clean") ||
+		cat.includes("maint") ||
+		cat.includes("repair") ||
+		cat.includes("house") ||
+		cat.includes("home")
+	) {
+		return "bg-gradient-to-r from-teal-500 to-cyan-600 text-white border-teal-600/40 shadow-sm shadow-teal-200/80";
 	}
-	if (cat.includes("health") || cat.includes("med") || cat.includes("safe")) {
-		return "bg-rose-50 text-rose-800 border-rose-300";
+	if (
+		cat.includes("health") ||
+		cat.includes("med") ||
+		cat.includes("safe") ||
+		cat.includes("bio") ||
+		cat.includes("pharma")
+	) {
+		return "bg-gradient-to-r from-rose-500 to-pink-600 text-white border-rose-600/40 shadow-sm shadow-rose-200/80";
 	}
-	return "bg-slate-100 text-slate-700 border-slate-300";
+	if (
+		cat.includes("edu") ||
+		cat.includes("learn") ||
+		cat.includes("admin") ||
+		cat.includes("office") ||
+		cat.includes("busin") ||
+		cat.includes("logist") ||
+		cat.includes("finan") ||
+		cat.includes("plan")
+	) {
+		return "bg-gradient-to-r from-fuchsia-600 to-pink-600 text-white border-fuchsia-700/40 shadow-sm shadow-fuchsia-200/80";
+	}
+	return "bg-gradient-to-r from-indigo-500 to-purple-600 text-white border-indigo-600/40 shadow-sm shadow-indigo-200/80";
+};
+
+export const getCategoryInlineStyle = (category?: string): string => {
+	const cat = (category || "").toLowerCase();
+	let bg = "linear-gradient(90deg,#6366f1,#9333ea)";
+	let shadow = "rgba(99,102,241,0.32)";
+	if (
+		cat.includes("cook") ||
+		cat.includes("food") ||
+		cat.includes("bak") ||
+		cat.includes("kitchen")
+	) {
+		bg = "linear-gradient(90deg,#f59e0b,#f97316)";
+		shadow = "rgba(245,158,11,0.35)";
+	} else if (
+		cat.includes("manufact") ||
+		cat.includes("industr") ||
+		cat.includes("prod") ||
+		cat.includes("engin") ||
+		cat.includes("assembl") ||
+		cat.includes("fabric") ||
+		cat.includes("construct") ||
+		cat.includes("auto") ||
+		cat.includes("mech")
+	) {
+		bg = "linear-gradient(90deg,#7c3aed,#9333ea)";
+		shadow = "rgba(124,58,237,0.35)";
+	} else if (
+		cat.includes("lab") ||
+		cat.includes("sci") ||
+		cat.includes("elec") ||
+		cat.includes("hard") ||
+		cat.includes("chem")
+	) {
+		bg = "linear-gradient(90deg,#6366f1,#2563eb)";
+		shadow = "rgba(79,70,229,0.35)";
+	} else if (
+		cat.includes("soft") ||
+		cat.includes("it") ||
+		cat.includes("code") ||
+		cat.includes("tech") ||
+		cat.includes("data") ||
+		cat.includes("cyber")
+	) {
+		bg = "linear-gradient(90deg,#0ea5e9,#0891b2)";
+		shadow = "rgba(14,165,233,0.35)";
+	} else if (
+		cat.includes("clean") ||
+		cat.includes("maint") ||
+		cat.includes("repair") ||
+		cat.includes("house") ||
+		cat.includes("home")
+	) {
+		bg = "linear-gradient(90deg,#14b8a6,#0891b2)";
+		shadow = "rgba(20,184,166,0.35)";
+	} else if (
+		cat.includes("health") ||
+		cat.includes("med") ||
+		cat.includes("safe") ||
+		cat.includes("bio") ||
+		cat.includes("pharma")
+	) {
+		bg = "linear-gradient(90deg,#f43f5e,#db2777)";
+		shadow = "rgba(244,63,94,0.35)";
+	} else if (
+		cat.includes("edu") ||
+		cat.includes("learn") ||
+		cat.includes("admin") ||
+		cat.includes("office") ||
+		cat.includes("busin") ||
+		cat.includes("logist") ||
+		cat.includes("finan") ||
+		cat.includes("plan")
+	) {
+		bg = "linear-gradient(90deg,#c026d3,#db2777)";
+		shadow = "rgba(192,38,211,0.35)";
+	}
+	return `display:inline-flex; align-items:center; gap:5px; background:${bg}; color:#ffffff; border:1px solid rgba(255,255,255,0.28); border-radius:9999px; padding:2px 11px; font-size:11px; font-weight:700; box-shadow:0 2px 6px ${shadow}; letter-spacing:0.01em;`;
 };
 
 export const splitActionObject = (
@@ -275,8 +393,8 @@ export const EvaluationSummary: React.FC<EvaluationSummaryProps> = ({
 			? {
 					headerBg: "bg-gradient-to-r from-emerald-50 via-teal-50 to-cyan-50",
 					badge:
-						"bg-gradient-to-r from-emerald-500 to-teal-500 text-white border-emerald-600 shadow-sm shadow-emerald-200",
-					border: "border-emerald-200",
+						"bg-gradient-to-r from-emerald-500 via-green-500 to-teal-500 text-white border-emerald-600/60 shadow-md shadow-emerald-200/80 ring-2 ring-emerald-200/80",
+					border: "border-emerald-300",
 					icon: <CheckCircle2 className="w-5 h-5 text-emerald-600" />,
 					label: "SUCCESS",
 			  }
@@ -411,8 +529,13 @@ export const EvaluationSummary: React.FC<EvaluationSummaryProps> = ({
 						</div>
 					</div>
 					{evaluation.taskCategory && (
-						<span className="text-xs font-semibold text-slate-600 bg-white px-2.5 py-1 rounded-lg border border-slate-200">
-							Domain: <strong className="text-slate-900">{evaluation.taskCategory}</strong>
+						<span
+							className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full border ${getCategoryBadgeStyle(
+								evaluation.taskCategory
+							)}`}
+						>
+							<Tag className="w-3 h-3" />
+							Domain: {evaluation.taskCategory}
 						</span>
 					)}
 				</div>
@@ -547,6 +670,19 @@ export const EvaluationSummary: React.FC<EvaluationSummaryProps> = ({
 						</div>
 					</div>
 				</div>
+
+				{/* Success confirmation banner if all steps passed */}
+				{evaluation.status === "SUCCESS" && (
+					<div className="bg-gradient-to-r from-emerald-50 via-green-50 to-teal-50 border border-emerald-300 rounded-xl px-4 py-2.5 text-xs text-emerald-900 flex items-center gap-2 shadow-xs">
+						<CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+						<span className="font-semibold">
+							Task Completed Successfully —{" "}
+							<span className="font-medium text-emerald-800">
+								All {evaluation.completedSteps} / {evaluation.totalSteps} steps passed without flaws.
+							</span>
+						</span>
+					</div>
+				)}
 
 				{/* Failure reason banner if failed */}
 				{evaluation.status === "FAILED" && evaluation.failureReason && (

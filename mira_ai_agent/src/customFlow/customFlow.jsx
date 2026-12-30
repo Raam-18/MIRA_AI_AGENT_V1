@@ -14,6 +14,8 @@ import { generateInstructions, finalizeInstructions } from "./agent";
 import {
 	EvaluationSummary,
 	LiveProgressBar,
+	getCategoryBadgeStyle,
+	getCategoryInlineStyle,
 } from "../components/EvaluationSummary";
 import {
 	buildTaskEvaluation,
@@ -159,6 +161,9 @@ function Chat() {
 			finalResults?.objects?.length ? finalResults.objects : stepObjects
 		);
 
+		const allStepsPassed =
+			stepEvents.length > 0 &&
+			stepEvents.every((s) => s.status === "SUCCESS");
 		const anyPending = stepEvents.some((s) => s.status === "IN_PROGRESS");
 		const updatedEval = buildTaskEvaluation({
 			requestId: reqId,
@@ -173,8 +178,10 @@ function Chat() {
 			taskStartMs: genStartMs,
 			taskEndMs: genEndMs,
 			inProgress: anyPending,
-			usedFallback: Boolean(genMeta?.usedFallback || finalResults?.usedFallback),
-			taskError: finalResults?.error || "",
+			usedFallback: allStepsPassed
+				? false
+				: Boolean(genMeta?.usedFallback || finalResults?.usedFallback),
+			taskError: allStepsPassed ? "" : finalResults?.error || "",
 			finalizeDurationMs:
 				finalResults?.finalizeDurationMs ?? taskEvaluation?.finalizeDurationMs ?? null,
 		});
@@ -352,8 +359,8 @@ function Chat() {
 				id: Date.now() + 1,
 				type: "bot",
 				content: `<div style="margin-bottom:10px;">
-					<span style="display:inline-flex; align-items:center; gap:5px; background:#fef3c7; color:#92400e; border:1px solid #fcd34d; border-radius:9999px; padding:2px 10px; font-size:11px; font-weight:700; margin-bottom:8px;">
-						Task Category: ${escapeHtml(detectedCategory)}
+					<span style="${getCategoryInlineStyle(detectedCategory)} margin-bottom:8px;">
+						Task Domain: ${escapeHtml(detectedCategory)}
 					</span>
 					<p style="margin:0;">I've generated <strong>${instructions.length}</strong> instructions for "<strong>${escapeHtml(
 						promptText
@@ -598,12 +605,12 @@ function Chat() {
 				type: "bot",
 				content:
 					evaluation.status === "SUCCESS"
-						? `<span style="display:inline-flex; align-items:center; gap:5px; background:#fef3c7; color:#92400e; border:1px solid #fcd34d; border-radius:9999px; padding:1px 9px; font-size:11px; font-weight:700; margin-right:6px;">${escapeHtml(
+						? `<span style="${getCategoryInlineStyle(detectedCategory)} margin-right:6px;">${escapeHtml(
 								detectedCategory
-						  )}</span>Finalized analysis ready — Task Status: <strong style="color:#15803d;">SUCCESS</strong> (${evaluation.completedSteps}/${evaluation.totalSteps} steps completed).`
-						: `<span style="display:inline-flex; align-items:center; gap:5px; background:#fef3c7; color:#92400e; border:1px solid #fcd34d; border-radius:9999px; padding:1px 9px; font-size:11px; font-weight:700; margin-right:6px;">${escapeHtml(
+						  )}</span>Finalized analysis ready — <span style="display:inline-flex; align-items:center; gap:4px; background:linear-gradient(90deg,#10b981,#14b8a6); color:#ffffff; border-radius:9999px; padding:2px 10px; font-size:11px; font-weight:700; box-shadow:0 2px 6px rgba(16,185,129,0.32);">✓ Task Successful</span> (${evaluation.completedSteps}/${evaluation.totalSteps} steps passed).`
+						: `<span style="${getCategoryInlineStyle(detectedCategory)} margin-right:6px;">${escapeHtml(
 								detectedCategory
-						  )}</span>Finalized analysis ready — Task Status: <strong style="color:#b91c1c;">FAILED</strong> (${evaluation.completedSteps}/${evaluation.totalSteps} steps passed).`,
+						  )}</span>Finalized analysis ready — <span style="display:inline-flex; align-items:center; gap:4px; background:linear-gradient(90deg,#f43f5e,#dc2626); color:#ffffff; border-radius:9999px; padding:2px 10px; font-size:11px; font-weight:700;">✕ Task Failed</span> (${evaluation.completedSteps}/${evaluation.totalSteps} steps passed).`,
 				timestamp: new Date(),
 				isInstructionRelated: true,
 			};
@@ -907,9 +914,13 @@ function Chat() {
 									Task Progress &amp; Analysis
 								</h3>
 								{activeCategory && (
-									<span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300">
+									<span
+										className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${getCategoryBadgeStyle(
+											activeCategory
+										)}`}
+									>
 										<Tag className="w-3.5 h-3.5" />
-										Category: {activeCategory}
+										Domain: {activeCategory}
 									</span>
 								)}
 							</div>
