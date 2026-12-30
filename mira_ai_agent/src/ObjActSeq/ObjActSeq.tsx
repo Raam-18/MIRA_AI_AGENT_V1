@@ -6,13 +6,14 @@ import {
 	ResultsTable,
 	TaskDetails,
 	ModelDurationEntry,
+	ModelDurationEstimateItem,
 } from "../components/ResultsTable";
 import { CSVSearcher } from "./searchUtils";
 
 import { CSVRow, SearchResult } from "../types";
 import {
 	AI_PROVIDERS,
-	generateDurationEstimateWithMeta,
+	generateDurationEstimateForProvider,
 	ObjActSeqProviderId,
 } from "./aiProviders";
 
@@ -42,6 +43,9 @@ function App() {
 	const [isGeneratingDuration, setIsGeneratingDuration] = useState(false);
 	const [durationError, setDurationError] = useState<string | null>(null);
 	const [modelDurations, setModelDurations] = useState<ModelDurationEntry[]>([]);
+	const [durationEstimates, setDurationEstimates] = useState<
+		ModelDurationEstimateItem[]
+	>([]);
 
 	const handleToggleModel = useCallback((modelId: ObjActSeqModelId) => {
 		setSelectedModels((prev) => {
@@ -76,6 +80,7 @@ function App() {
 		setIsGeneratingDuration(false);
 		setDurationError(null);
 		setModelDurations([]);
+		setDurationEstimates([]);
 	}, []);
 
 	const handleSearch = useCallback(
@@ -106,28 +111,82 @@ function App() {
 
 	const generateDuration = useCallback(async () => {
 		if (!searchResult?.item) return;
+		const modelsToQuery: ObjActSeqModelId[] =
+			selectedModels.length > 0 ? selectedModels : ["groq"];
+
 		setIsGeneratingDuration(true);
 		setDurationError(null);
 		setDuration("");
 		setDurationProvider("");
+		setDurationEstimates(
+			modelsToQuery.map((id) => {
+				const meta = AI_PROVIDERS.find((p) => p.id === id);
+				return {
+					providerId: id,
+					label: meta?.name || id,
+					model: "",
+					estimate: "",
+					status: "loading",
+				};
+			})
+		);
+
 		try {
-			const res = await generateDurationEstimateWithMeta(
-				searchResult.item.Description,
-				searchResult.item.Actions,
-				searchResult.item.Objects
+			const settled = await Promise.allSettled(
+				modelsToQuery.map(async (id) => {
+					const meta = AI_PROVIDERS.find((p) => p.id === id);
+					try {
+						const res = await generateDurationEstimateForProvider(
+							id,
+							searchResult.item.Description,
+							searchResult.item.Actions,
+							searchResult.item.Objects
+						);
+						const item: ModelDurationEstimateItem = {
+							providerId: id,
+							label: res.providerLabel,
+							model: res.model,
+							estimate: res.estimate,
+							status: "success",
+						};
+						setDurationEstimates((prev) =>
+							prev.map((x) => (x.providerId === id ? item : x))
+						);
+						return item;
+					} catch (err) {
+						const item: ModelDurationEstimateItem = {
+							providerId: id,
+							label: meta?.name || id,
+							model: "",
+							estimate: "",
+							status: "error",
+							error: err instanceof Error ? err.message : String(err),
+						};
+						setDurationEstimates((prev) =>
+							prev.map((x) => (x.providerId === id ? item : x))
+						);
+						return item;
+					}
+				})
 			);
-			setDuration(res.estimate);
-			setDurationProvider(`${res.providerLabel}`);
+
+			const firstOk = settled
+				.map((r) => (r.status === "fulfilled" ? r.value : null))
+				.find((v) => v && v.status === "success");
+			if (firstOk) {
+				setDuration(firstOk.estimate);
+				setDurationProvider(firstOk.label);
+			}
 		} catch (error) {
 			setDurationError(
 				error instanceof Error
 					? error.message
-					: "Failed to generate duration estimate"
+					: "Failed to generate duration estimates"
 			);
 		} finally {
 			setIsGeneratingDuration(false);
 		}
-	}, [searchResult]);
+	}, [searchResult, selectedModels]);
 
 	React.useEffect(() => {
 		if (searchResult && searchResult.item) {
@@ -137,8 +196,10 @@ function App() {
 			setDurationProvider("");
 			setDurationError(null);
 			setIsGeneratingDuration(false);
+			setDurationEstimates([]);
 		}
-	}, [searchResult, searchNonce, generateDuration]);
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [searchResult, searchNonce]);
 
 	return (
 		<div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-sky-50/50">
@@ -303,6 +364,7 @@ function App() {
 									durationError={durationError}
 									generateDuration={generateDuration}
 									modelDurations={modelDurations}
+									durationEstimates={durationEstimates}
 								/>
 							</div>
 						)}

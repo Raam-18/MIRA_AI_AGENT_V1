@@ -5,6 +5,8 @@ import {
 	XCircle,
 	Clock,
 	GitCompareArrows,
+	Trophy,
+	Sparkles,
 } from "lucide-react";
 import { ObjActSeqProviderId } from "../ObjActSeq/aiProviders";
 import {
@@ -13,6 +15,7 @@ import {
 	formatDuration,
 	formatCS,
 	downloadModelComparisonWorkbook,
+	getBestModelRecommendation,
 } from "../utils/evaluation";
 
 const PROVIDER_LABELS: Record<
@@ -138,6 +141,13 @@ export const ModelComparisonPanel: React.FC<ModelComparisonPanelProps> = ({
 			"ISAA_ObjActSeq_Model_Comparison.xls"
 		);
 	};
+
+	const bestModel = getBestModelRecommendation(
+		entries.map(({ providerLabel, evaluation }) => ({
+			providerLabel,
+			evaluation,
+		}))
+	);
 
 	return (
 		<section className="bg-white rounded-2xl border border-slate-200 shadow-md overflow-hidden">
@@ -346,6 +356,47 @@ export const ModelComparisonPanel: React.FC<ModelComparisonPanelProps> = ({
 					</tbody>
 				</table>
 			</div>
+
+			{/* Attractive Best Model Suggestion — ALWAYS AT THE VERY BOTTOM */}
+			{bestModel && (
+				<div className="p-5 sm:p-6 bg-gradient-to-r from-emerald-700 via-teal-700 to-sky-700 text-white border-t-2 border-emerald-400">
+					<div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+						<div className="flex items-start gap-3.5">
+							<div className="w-12 h-12 rounded-2xl bg-white/20 border border-white/30 backdrop-blur flex items-center justify-center flex-shrink-0 shadow-sm">
+								<Trophy className="w-6 h-6 text-amber-200" />
+							</div>
+							<div className="space-y-1.5 min-w-0">
+								<div className="flex flex-wrap items-center gap-2">
+									<span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-amber-200">
+										<Sparkles className="w-3.5 h-3.5" />
+										Best Model Suggestion for This Task
+									</span>
+									<span className="px-3 py-0.5 rounded-full text-xs font-extrabold bg-white text-emerald-900 shadow-sm">
+										{bestModel.winnerLabel}
+									</span>
+									<span className="text-[11px] font-mono text-white/90 bg-white/15 px-2.5 py-0.5 rounded-lg border border-white/20">
+										{bestModel.winnerModel}
+									</span>
+								</div>
+								<p className="text-sm sm:text-base text-white/95 leading-relaxed font-medium">
+									{bestModel.reason}
+								</p>
+							</div>
+						</div>
+
+						<div className="flex flex-wrap gap-2 flex-shrink-0">
+							{bestModel.highlights.map((chip, idx) => (
+								<span
+									key={idx}
+									className="px-3 py-1 rounded-xl text-xs font-bold bg-white/15 border border-white/25 text-white backdrop-blur whitespace-nowrap"
+								>
+									{chip}
+								</span>
+							))}
+						</div>
+					</div>
+				</div>
+			)}
 		</section>
 	);
 };

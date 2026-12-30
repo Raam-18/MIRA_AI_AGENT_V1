@@ -396,6 +396,31 @@ Run development server:
 npm run dev
 ```
 
+## Environment Variables & API Keys (Local & Vercel)
+
+Copy `.env.example` at the **repository root** to `.env` and fill in your keys (Vite reads from root via `envDir: '..'` in `mira_ai_agent/vite.config.ts`). For **Vercel**, add the exact same names **with the `VITE_` prefix** in **Project Settings → Environment Variables**, then click **Redeploy**.
+
+Each provider automatically tries its **Primary** key first, retries with its **Secondary** backup key on failure (resetting the execution timer to `0`), and only reports `FAILED` when both fail.
+
+| Variable Name | Provider & Token Needed | Where to Generate |
+| --- | --- | --- |
+| `VITE_GROQ_API_KEY_PRIMARY` | Groq API key (`gsk_...`) — *CustomFlow, ObjActSeq, SeqParallelo* | https://console.groq.com/keys |
+| `VITE_GROQ_API_KEY_SECONDARY` | Backup Groq API key (`gsk_...`) | https://console.groq.com/keys |
+| `VITE_GEMINI_API_KEY` | Google AI Studio API key | https://aistudio.google.com/api-keys |
+| `VITE_GEMINI_API_KEY_SECONDARY` | Backup Google AI Studio API key | https://aistudio.google.com/api-keys |
+| `VITE_CLOUDFLARE_ACCOUNT_ID` | Cloudflare 32-char Account ID | https://dash.cloudflare.com/profile/api-tokens |
+| `VITE_CLOUDFLARE_API_TOKEN` | Cloudflare Workers AI token (`cfut_...`, Workers AI permission) | https://dash.cloudflare.com/profile/api-tokens |
+| `VITE_CLOUDFLARE_ACCOUNT_ID_SECONDARY` | Optional backup Cloudflare Account ID | https://dash.cloudflare.com/profile/api-tokens |
+| `VITE_CLOUDFLARE_API_TOKEN_SECONDARY` | Optional backup Workers AI token (`cfut_...`) | https://dash.cloudflare.com/profile/api-tokens |
+| `VITE_CLOUDFLARE_MODEL` | Default: `@cf/zai-org/glm-4.7-flash` | https://developers.cloudflare.com/workers-ai/models/glm-4.7-flash/ |
+| `VITE_COHERE_API_KEY` | Cohere Trial/Production key (Trial: 1k calls/mo, 20 req/min) | https://dashboard.cohere.com/api-keys |
+| `VITE_COHERE_API_KEY_SECONDARY` | Backup Cohere API key | https://dashboard.cohere.com/api-keys |
+| `VITE_COHERE_MODEL` | Default: `command-a-03-2025` | https://docs.cohere.com/docs/rate-limits |
+| `VITE_OPENROUTER_API_KEY` | OpenRouter API key (`sk-or-v1-...`) | https://openrouter.ai/workspaces/default/keys |
+| `VITE_OPENROUTER_API_KEY_SECONDARY` | Backup OpenRouter key (use a **2nd account**; 50 free req/day is per account) | https://openrouter.ai/workspaces/default/keys |
+
+> **Note:** Cloudflare calls are routed through `/api/cloudflare-ai` (`mira_ai_agent/vite.config.ts` locally, `vercel.json` on Vercel) to avoid browser CORS `405` errors. Never commit `.env` to git.
+
 Build for production:
 
 ``` bash

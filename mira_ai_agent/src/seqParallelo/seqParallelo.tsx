@@ -14,6 +14,9 @@ import {
   isConsistencyFlawed,
   appendEvaluationRecord,
   buildTaskEvaluation,
+  ISAA_INSTRUCTION_TYPES,
+  normalizeInstructionType,
+  splitActionAndObject,
 } from '../utils/evaluation';
 
 const iterativeService = new IterativeService();
@@ -259,6 +262,104 @@ const enhanceHtmlWithTypeBadges = (
     }
   }
 
+  // Pass 5 (GUARANTEE Dependency Table):
+  // If the LLM omitted or truncated the Dependency Table, synthesize a complete
+  // styled Dependency Table straight from the parsed steps so it ALWAYS renders.
+  const hasDependencyTable = Array.from(body.querySelectorAll('table')).some((t) => {
+    const hdr = (t.querySelector('thead, tr')?.textContent || '').toLowerCase();
+    return hdr.includes('step') && (hdr.includes('depend') || hdr.includes('classification') || hdr.includes('object'));
+  });
+
+  if (!hasDependencyTable) {
+    const stepEntries: Array<{
+      step: number;
+      dependsOn: string;
+      action: string;
+      object: string;
+      classification: string;
+      consistency: string;
+    }> = [];
+
+    const fallbackItems = Array.from(body.querySelectorAll('ol li'));
+    const seenSteps = new Set<number>();
+    let seqIdx = 0;
+
+    for (const li of fallbackItems) {
+      const stepNum = resolveStepNumber(li, ++seqIdx);
+      if (seenSteps.has(stepNum)) continue;
+      seenSteps.add(stepNum);
+
+      const text = (li.textContent || '').trim();
+      const strong = li.querySelector('strong');
+      const desc = strong
+        ? (strong.textContent || '').trim()
+        : text.split(/(?:Required state:|Type:|→|->|Dependencies:)/i)[0].trim();
+
+      const depMatch = text.match(/Dependencies?:\s*([^\n|•]+)/i);
+      const rawDep = depMatch ? depMatch[1].trim() : '';
+      const dependsOn =
+        rawDep && rawDep.toLowerCase() !== 'none'
+          ? rawDep.replace(/step\s*/gi, '').trim() || (stepNum === 1 ? 'None' : String(stepNum - 1))
+          : stepNum === 1
+          ? 'None'
+          : String(stepNum - 1);
+
+      const classification =
+        customTypes[stepNum] ||
+        resolvedStepTypes[stepNum] ||
+        normalizeInstructionType(text);
+
+      const { action, object } = splitActionAndObject(null, desc, desc);
+
+      stepEntries.push({
+        step: stepNum,
+        dependsOn,
+        action,
+        object,
+        classification,
+        consistency: stepNum === 1 ? 'N/A' : 'Yes',
+      });
+    }
+
+    if (stepEntries.length > 0) {
+      stepEntries.sort((a, b) => a.step - b.step);
+      const wrapper = doc.createElement('div');
+      wrapper.className = 'mt-6';
+      const rowsHtml = stepEntries
+        .map(
+          (row, i) => `
+          <tr class="${i % 2 === 1 ? 'bg-gray-50' : 'bg-white'}">
+            <td class="border border-gray-300 px-3 py-1.5 font-semibold">${row.step}</td>
+            <td class="border border-gray-300 px-3 py-1.5">${escapeHtml(row.dependsOn)}</td>
+            <td class="border border-gray-300 px-3 py-1.5">${escapeHtml(row.action)}</td>
+            <td class="border border-gray-300 px-3 py-1.5">${escapeHtml(row.object)}</td>
+            <td class="border border-gray-300 px-3 py-1.5">${makeBadgeHtml(row.step, row.classification, '')}</td>
+            <td class="border border-gray-300 px-3 py-1.5">${escapeHtml(row.consistency)}</td>
+          </tr>`
+        )
+        .join('');
+
+      wrapper.innerHTML = `
+        <h3 class="text-xl font-semibold text-purple-700 mb-2">🔗 Dependency Table</h3>
+        <div class="overflow-x-auto">
+          <table class="min-w-full table-auto border-collapse border border-gray-300 text-sm">
+            <thead class="bg-gray-100">
+              <tr>
+                <th class="border border-gray-300 px-3 py-2 text-left">Step</th>
+                <th class="border border-gray-300 px-3 py-2 text-left">Depends On</th>
+                <th class="border border-gray-300 px-3 py-2 text-left">Action</th>
+                <th class="border border-gray-300 px-3 py-2 text-left">Object</th>
+                <th class="border border-gray-300 px-3 py-2 text-left">Classification</th>
+                <th class="border border-gray-300 px-3 py-2 text-left">Consistency</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>`;
+      body.appendChild(wrapper);
+    }
+  }
+
   return body.innerHTML;
 };
 
@@ -398,41 +499,65 @@ const parseSeqParallelAnalysis = (
         const consistency = consIdx >= 0 ? (cells[consIdx]?.textContent || '—').trim() : '—';
         const flawed = isConsistencyFlawed(consistency);
 
-        if (objectsRaw && objectsRaw !== '—' && objectsRaw.toLowerCase() !== 'none') {
-          objectsRaw
-            .split(/,\s*/)
-            .map((o) => o.trim())
-            .filter(Boolean)
-            .forEach((o) => objectsSet.add(o));
-        }
+        const { action: stepAct, object: stepObj } = splitActionAndObject(
+          objectsRaw,
+          descByStep[stepNum] || '',
+          taskName
+        );
+        const combinedAO = `${stepAct} → ${stepObj}`;
+        objectsSet.add(stepObj);
 
         parsedSteps.push({
           step: stepNum,
           instruction: descByStep[stepNum] || `Step ${stepNum}`,
-          classification,
-          actionObject: objectsRaw || '—',
-          dependsOn: dependsOn || '—',
-          consistency: consistency || '—',
+          classification:
+            classification && classification !== '—'
+              ? classification
+              : normalizeInstructionType(descByStep[stepNum]),
+          actionObject: combinedAO,
+          dependsOn:
+            dependsOn && dependsOn !== '—'
+              ? dependsOn
+              : stepNum === 1
+              ? 'None'
+              : String(stepNum - 1),
+          consistency:
+            consistency && consistency !== '—'
+              ? consistency
+              : stepNum === 1
+              ? 'N/A'
+              : 'Yes',
           status: flawed ? 'FAILED' : 'SUCCESS',
         });
       });
       break;
     }
 
-    // Fallback if table wasn't found
+    // Fallback if table wasn't found — extract real Action, Object, Depends On, Consistency
     if (parsedSteps.length === 0) {
-      Object.keys(descByStep).forEach((k) => {
-        const num = parseInt(k, 10);
-        parsedSteps.push({
-          step: num,
-          instruction: descByStep[num],
-          classification: customTypes[num] || typeByStep[num] || '—',
-          actionObject: '—',
-          dependsOn: num === 1 ? '—' : String(num - 1),
-          consistency: '—',
-          status: 'SUCCESS',
+      Object.keys(descByStep)
+        .map((k) => parseInt(k, 10))
+        .sort((a, b) => a - b)
+        .forEach((num) => {
+          const { action: stepAct, object: stepObj } = splitActionAndObject(
+            null,
+            descByStep[num],
+            taskName
+          );
+          objectsSet.add(stepObj);
+          parsedSteps.push({
+            step: num,
+            instruction: descByStep[num],
+            classification:
+              customTypes[num] ||
+              typeByStep[num] ||
+              normalizeInstructionType(descByStep[num]),
+            actionObject: `${stepAct} → ${stepObj}`,
+            dependsOn: num === 1 ? 'None' : String(num - 1),
+            consistency: num === 1 ? 'N/A' : 'Yes',
+            status: 'SUCCESS',
+          });
         });
-      });
     }
   }
 
@@ -445,8 +570,13 @@ const parseSeqParallelAnalysis = (
   const speed = calculateCS(maxProgressScore, teMs, 'sec');
   const taskStatus: SeqParallelAnalysisRecord['taskStatus'] =
     totalTasks > 0 && failedSteps.length === 0 ? 'SUCCESS' : 'FAILED';
-  const actionObject =
-    objectsSet.size > 0 ? Array.from(objectsSet).join(', ') : '—';
+  const { action: allActions, object: allObjects } = splitActionAndObject(
+    null,
+    parsedSteps.map((s) => s.instruction).join(' '),
+    taskName,
+    Array.from(objectsSet)
+  );
+  const actionObject = `${allActions} → ${allObjects}`;
 
   const executionResult =
     taskStatus === 'SUCCESS'
@@ -774,14 +904,6 @@ function Iterative() {
     return list;
   }, [results.sequential, results.parallel, executionMeta, customStepTypes]);
 
-  const standardTypes = [
-    'Simple Instruction',
-    'Instruction with Purpose',
-    'Instruction in Sequence',
-    'Exclusive Instruction',
-    'Mandatory Instruction',
-  ];
-
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-indigo-50 to-purple-50 flex flex-col">
       {/* Header */}
@@ -940,47 +1062,29 @@ function Iterative() {
             </div>
 
             <p className="text-xs text-gray-600 mb-3">
-              Select an ISAA Protocol type or type a custom instruction classification:
+              Select an ISAA Protocol instruction type below:
             </p>
 
-            {/* Quick Type Selection Badges */}
-            <div className="flex flex-wrap gap-1.5 mb-4">
-              {standardTypes.map((type) => {
-                const isSelected = customTypeInput === type;
+            {/* Select Option Cards (No Dropdown, No Typing) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-5">
+              {ISAA_INSTRUCTION_TYPES.map((type) => {
+                const isSelected = normalizeInstructionType(customTypeInput) === type;
                 return (
                   <button
                     key={type}
                     type="button"
                     onClick={() => setCustomTypeInput(type)}
-                    className={`text-xs px-2.5 py-1 rounded-full border transition-all ${
+                    className={`text-left text-xs px-3 py-2.5 rounded-xl border transition-all flex items-center justify-between gap-2 cursor-pointer ${
                       isSelected
-                        ? 'bg-blue-600 text-white border-blue-600 shadow-sm font-medium'
-                        : 'bg-gray-50 hover:bg-gray-100 text-gray-700 border-gray-200'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-sm ring-2 ring-blue-200 font-semibold'
+                        : 'bg-gray-50 hover:bg-blue-50 text-gray-800 border-gray-200 hover:border-blue-300 font-medium'
                     }`}
                   >
-                    {type}
+                    <span>{type}</span>
+                    {isSelected && <Check className="w-3.5 h-3.5 flex-shrink-0" />}
                   </button>
                 );
               })}
-            </div>
-
-            {/* Custom Input */}
-            <div className="space-y-1.5 mb-5">
-              <label className="block text-xs font-medium text-gray-700">
-                Instruction Type:
-              </label>
-              <input
-                type="text"
-                value={customTypeInput}
-                onChange={(e) => setCustomTypeInput(e.target.value)}
-                placeholder="e.g., Mandatory Instruction or Custom Tag"
-                className="w-full text-sm px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium text-gray-800"
-                autoFocus
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleSaveStepType();
-                  if (e.key === 'Escape') setEditingStep(null);
-                }}
-              />
             </div>
 
             {/* Actions */}

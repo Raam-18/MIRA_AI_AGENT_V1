@@ -1,3 +1,47 @@
+/**
+ * ============================================================================
+ * ObjActSeq Multi-Provider AI Configuration — Developer Environment Guide
+ * ============================================================================
+ * Vite loads `.env` from the REPOSITORY ROOT (`envDir: '..'` in vite.config.ts).
+ * On Vercel, add all variables below with the EXACT `VITE_` prefix under
+ * Project Settings -> Environment Variables, then click Redeploy.
+ *
+ * All 5 providers support automatic Primary -> Secondary key failover and
+ * reset the execution timer to 0 on retry so timings reflect only the
+ * winning attempt.
+ *
+ * Required / Supported Variables (see `.env.example` for template):
+ *  1. Groq (openai/gpt-oss-120b) — https://console.groq.com/keys
+ *     - VITE_GROQ_API_KEY_PRIMARY         (Groq API key, `gsk_...`)
+ *     - VITE_GROQ_API_KEY_SECONDARY       (Optional backup Groq API key)
+ *
+ *  2. Google Gemini (gemini-3-flash-preview) — https://aistudio.google.com/api-keys
+ *     - VITE_GEMINI_API_KEY               (Google AI Studio API key)
+ *     - VITE_GEMINI_API_KEY_SECONDARY     (Optional backup Gemini API key)
+ *
+ *  3. Cloudflare Workers AI (@cf/zai-org/glm-4.7-flash)
+ *     Tokens: https://dash.cloudflare.com/profile/api-tokens
+ *     Docs  : https://developers.cloudflare.com/workers-ai/models/glm-4.7-flash/
+ *     - VITE_CLOUDFLARE_ACCOUNT_ID        (32-char Cloudflare Account ID)
+ *     - VITE_CLOUDFLARE_API_TOKEN         (Workers AI API token, `cfut_...`)
+ *     - VITE_CLOUDFLARE_ACCOUNT_ID_SECONDARY (Optional backup Account ID)
+ *     - VITE_CLOUDFLARE_API_TOKEN_SECONDARY  (Optional backup API token)
+ *     - VITE_CLOUDFLARE_MODEL             (Default: @cf/zai-org/glm-4.7-flash)
+ *     Note: Routed via `/api/cloudflare-ai` proxy (vite.config.ts / vercel.json).
+ *
+ *  4. Cohere (command-a-03-2025) — https://dashboard.cohere.com/api-keys
+ *     Limits: https://docs.cohere.com/docs/rate-limits (Trial: 1k/mo, 20/min)
+ *     - VITE_COHERE_API_KEY               (Cohere Trial/Production API key)
+ *     - VITE_COHERE_API_KEY_SECONDARY     (Optional backup Cohere API key)
+ *     - VITE_COHERE_MODEL                 (Default: command-a-03-2025)
+ *
+ *  5. OpenRouter (nvidia/nemotron-3.5-lightning:free)
+ *     Portal: https://openrouter.ai/workspaces/default/keys
+ *     - VITE_OPENROUTER_API_KEY           (OpenRouter key, `sk-or-v1-...`)
+ *     - VITE_OPENROUTER_API_KEY_SECONDARY (Backup key from a 2nd account;
+ *                                          free 50 req/day quota is per account)
+ * ============================================================================
+ */
 import { GroqResponse, AIProvider } from "../types";
 import { getGroqApiKeys } from "../config/groqKeys";
 import { StepTiming, toIsoUtc, calculateTE } from "../utils/evaluation";
@@ -141,19 +185,55 @@ const validateResponseActionsAndObjects = (
 // API Keys (loaded from root .env via vite.config.ts envDir: '..')
 const GROQ_KEYS = getGroqApiKeys();
 
-// OpenRouter API Key — Developers can generate their own key here:
-// https://openrouter.ai/workspaces/default/keys
-const getOpenRouterApiKey = (): string => {
-	const key = import.meta.env.VITE_OPENROUTER_API_KEY;
-	return typeof key === "string" ? key.trim() : "";
+// Helper: tries Primary key first, automatically falls back to Secondary key(s)
+// before reporting FAILED. Works identically across all 5 providers.
+const uniqueNonEmptyKeys = (candidates: Array<unknown>): string[] =>
+	Array.from(
+		new Set(
+			candidates
+				.map((k) => (typeof k === "string" ? k.trim() : ""))
+				.filter(Boolean)
+		)
+	);
+
+const runWithKeyFallback = async <T>(
+	keys: string[],
+	fn: (apiKey: string) => Promise<T>,
+	providerName: string
+): Promise<T> => {
+	let lastErr: Error | null = null;
+	for (let i = 0; i < keys.length; i++) {
+		try {
+			return await fn(keys[i]);
+		} catch (err) {
+			lastErr = err instanceof Error ? err : new Error(String(err));
+			if (i < keys.length - 1) {
+				console.warn(
+					`${providerName} key #${i + 1} failed (${lastErr.message}). Trying backup key #${i + 2}...`
+				);
+			}
+		}
+	}
+	throw lastErr || new Error(`All configured ${providerName} API keys failed.`);
 };
 
-// Google Gemini API Key — Developers can create or manage keys here:
+// OpenRouter API Keys — Developers can generate their own key here:
+// https://openrouter.ai/workspaces/default/keys
+const getOpenRouterApiKeys = (): string[] =>
+	uniqueNonEmptyKeys([
+		import.meta.env.VITE_OPENROUTER_API_KEY,
+		import.meta.env.VITE_OPENROUTER_API_KEY_SECONDARY,
+	]);
+const getOpenRouterApiKey = (): string => getOpenRouterApiKeys()[0] || "";
+
+// Google Gemini API Keys — Developers can create or manage keys here:
 // https://aistudio.google.com/api-keys
-const getGeminiApiKey = (): string => {
-	const key = import.meta.env.VITE_GEMINI_API_KEY;
-	return typeof key === "string" ? key.trim() : "";
-};
+const getGeminiApiKeys = (): string[] =>
+	uniqueNonEmptyKeys([
+		import.meta.env.VITE_GEMINI_API_KEY,
+		import.meta.env.VITE_GEMINI_API_KEY_SECONDARY,
+	]);
+const getGeminiApiKey = (): string => getGeminiApiKeys()[0] || "";
 
 // Verified live against Cohere /v2/chat (CORS ACAO: * enabled):
 // - command-a-03-2025   (AVAILABLE — primary, ~5.4s full ISAA, COMPLETE)
@@ -166,14 +246,16 @@ const COHERE_FALLBACK_MODELS = [
 	"command-r7b-12-2024",
 ];
 
-// Cohere AI API Key — Developers can create or manage Trial/Production keys here:
+// Cohere AI API Keys — Developers can create or manage Trial/Production keys here:
 // https://dashboard.cohere.com/api-keys
 // Rate limits (Trial key: 1,000 calls/month, 20 req/min): https://docs.cohere.com/docs/rate-limits
+const getCohereApiKeys = (): string[] =>
+	uniqueNonEmptyKeys([
+		import.meta.env.VITE_COHERE_API_KEY,
+		import.meta.env.VITE_COHERE_API_KEY_SECONDARY,
+	]);
 const getCohereConfig = () => {
-	const apiKey =
-		typeof import.meta.env.VITE_COHERE_API_KEY === "string"
-			? import.meta.env.VITE_COHERE_API_KEY.trim()
-			: "";
+	const apiKey = getCohereApiKeys()[0] || "";
 	const preferredModel =
 		typeof import.meta.env.VITE_COHERE_MODEL === "string" &&
 		import.meta.env.VITE_COHERE_MODEL.trim()
@@ -186,21 +268,41 @@ const getCohereConfig = () => {
 // Manage API tokens: https://dash.cloudflare.com/profile/api-tokens
 // Model docs: https://developers.cloudflare.com/workers-ai/models/glm-4.7-flash/
 const DEFAULT_CLOUDFLARE_MODEL = "@cf/zai-org/glm-4.7-flash";
-const getCloudflareConfig = () => {
-	const accountId =
-		typeof import.meta.env.VITE_CLOUDFLARE_ACCOUNT_ID === "string"
-			? import.meta.env.VITE_CLOUDFLARE_ACCOUNT_ID.trim()
-			: "";
-	const apiToken =
-		typeof import.meta.env.VITE_CLOUDFLARE_API_TOKEN === "string"
-			? import.meta.env.VITE_CLOUDFLARE_API_TOKEN.trim()
-			: "";
+const getCloudflareConfigs = () => {
 	const model =
 		typeof import.meta.env.VITE_CLOUDFLARE_MODEL === "string" &&
 		import.meta.env.VITE_CLOUDFLARE_MODEL.trim()
 			? import.meta.env.VITE_CLOUDFLARE_MODEL.trim()
 			: DEFAULT_CLOUDFLARE_MODEL;
-	return { accountId, apiToken, model };
+	const pairs: Array<{ accountId: string; apiToken: string; model: string }> = [];
+	const primaryAcct =
+		typeof import.meta.env.VITE_CLOUDFLARE_ACCOUNT_ID === "string"
+			? import.meta.env.VITE_CLOUDFLARE_ACCOUNT_ID.trim()
+			: "";
+	const primaryToken =
+		typeof import.meta.env.VITE_CLOUDFLARE_API_TOKEN === "string"
+			? import.meta.env.VITE_CLOUDFLARE_API_TOKEN.trim()
+			: "";
+	if (primaryAcct && primaryToken) {
+		pairs.push({ accountId: primaryAcct, apiToken: primaryToken, model });
+	}
+	const secAcct =
+		typeof import.meta.env.VITE_CLOUDFLARE_ACCOUNT_ID_SECONDARY === "string" &&
+		import.meta.env.VITE_CLOUDFLARE_ACCOUNT_ID_SECONDARY.trim()
+			? import.meta.env.VITE_CLOUDFLARE_ACCOUNT_ID_SECONDARY.trim()
+			: primaryAcct;
+	const secToken =
+		typeof import.meta.env.VITE_CLOUDFLARE_API_TOKEN_SECONDARY === "string"
+			? import.meta.env.VITE_CLOUDFLARE_API_TOKEN_SECONDARY.trim()
+			: "";
+	if (secAcct && secToken && (secAcct !== primaryAcct || secToken !== primaryToken)) {
+		pairs.push({ accountId: secAcct, apiToken: secToken, model });
+	}
+	return pairs;
+};
+const getCloudflareConfig = () => {
+	const first = getCloudflareConfigs()[0];
+	return first || { accountId: "", apiToken: "", model: DEFAULT_CLOUDFLARE_MODEL };
 };
 
 const createPrompt = (
@@ -498,18 +600,12 @@ const generateWithGroq = async (
  * Developers can create or manage API keys at:
  * https://openrouter.ai/workspaces/default/keys
  */
-const generateWithOpenRouter = async (
+const generateWithOpenRouterSingleKey = async (
+	apiKey: string,
 	description: string,
 	actions: string,
 	objects: string
 ): Promise<InstructionGenerationResult> => {
-	const apiKey = getOpenRouterApiKey();
-	if (!apiKey) {
-		throw new Error(
-			"No OpenRouter API key configured. Set VITE_OPENROUTER_API_KEY in .env (get a key at https://openrouter.ai/workspaces/default/keys)."
-		);
-	}
-
 	const siteUrl =
 		typeof window !== "undefined" ? window.location.origin : "http://localhost:5173";
 
@@ -660,6 +756,24 @@ const generateWithOpenRouter = async (
 	);
 };
 
+const generateWithOpenRouter = async (
+	description: string,
+	actions: string,
+	objects: string
+): Promise<InstructionGenerationResult> => {
+	const keys = getOpenRouterApiKeys();
+	if (keys.length === 0) {
+		throw new Error(
+			"No OpenRouter API key configured. Set VITE_OPENROUTER_API_KEY in .env (get a key at https://openrouter.ai/workspaces/default/keys)."
+		);
+	}
+	return runWithKeyFallback(
+		keys,
+		(key) => generateWithOpenRouterSingleKey(key, description, actions, objects),
+		"OpenRouter"
+	);
+};
+
 /**
  * Extracts non-thought text content from a Gemini generateContent JSON payload.
  */
@@ -678,18 +792,12 @@ const extractGeminiText = (data: any): string => {
  * Developers can create or manage API keys at:
  * https://aistudio.google.com/api-keys
  */
-const generateWithGemini = async (
+const generateWithGeminiSingleKey = async (
+	apiKey: string,
 	description: string,
 	actions: string,
 	objects: string
 ): Promise<InstructionGenerationResult> => {
-	const apiKey = getGeminiApiKey();
-	if (!apiKey) {
-		throw new Error(
-			"No Gemini API key configured. Set VITE_GEMINI_API_KEY in .env (get a key at https://aistudio.google.com/api-keys)."
-		);
-	}
-
 	const systemInstruction =
 		"You are a helpful assistant that creates clear, step-by-step instructions for tasks following the ISAA protocol. Always follow the exact formatting requirements provided by the user. Generate detailed, structured instructions with proper classification and dependency analysis.";
 	const userPrompt = createPrompt(description, actions, objects);
@@ -830,6 +938,24 @@ const generateWithGemini = async (
 	);
 };
 
+const generateWithGemini = async (
+	description: string,
+	actions: string,
+	objects: string
+): Promise<InstructionGenerationResult> => {
+	const keys = getGeminiApiKeys();
+	if (keys.length === 0) {
+		throw new Error(
+			"No Gemini API key configured. Set VITE_GEMINI_API_KEY in .env (get a key at https://aistudio.google.com/api-keys)."
+		);
+	}
+	return runWithKeyFallback(
+		keys,
+		(key) => generateWithGeminiSingleKey(key, description, actions, objects),
+		"Gemini"
+	);
+};
+
 /**
  * Generates instructions using Cloudflare Workers AI (@cf/zai-org/glm-4.7-flash)
  * via the OpenAI-compatible /ai/v1/chat/completions endpoint.
@@ -837,18 +963,13 @@ const generateWithGemini = async (
  * Manage API tokens: https://dash.cloudflare.com/profile/api-tokens
  * Model docs: https://developers.cloudflare.com/workers-ai/models/glm-4.7-flash/
  */
-const generateWithCloudflare = async (
+const generateWithCloudflareSingleConfig = async (
+	config: { accountId: string; apiToken: string; model: string },
 	description: string,
 	actions: string,
 	objects: string
 ): Promise<InstructionGenerationResult> => {
-	const { accountId, apiToken, model } = getCloudflareConfig();
-	if (!accountId || !apiToken) {
-		throw new Error(
-			"Cloudflare Workers AI credentials missing. Set VITE_CLOUDFLARE_ACCOUNT_ID and VITE_CLOUDFLARE_API_TOKEN in .env (https://dash.cloudflare.com/profile/api-tokens)."
-		);
-	}
-
+	const { accountId, apiToken, model } = config;
 	const modelStartMs = Date.now();
 	const timeoutMs = 40000;
 	const controller = new AbortController();
@@ -964,24 +1085,51 @@ const generateWithCloudflare = async (
 	}
 };
 
+const generateWithCloudflare = async (
+	description: string,
+	actions: string,
+	objects: string
+): Promise<InstructionGenerationResult> => {
+	const configs = getCloudflareConfigs();
+	if (configs.length === 0) {
+		throw new Error(
+			"Cloudflare Workers AI credentials missing. Set VITE_CLOUDFLARE_ACCOUNT_ID and VITE_CLOUDFLARE_API_TOKEN in .env (https://dash.cloudflare.com/profile/api-tokens)."
+		);
+	}
+	let lastErr: Error | null = null;
+	for (let i = 0; i < configs.length; i++) {
+		try {
+			return await generateWithCloudflareSingleConfig(
+				configs[i],
+				description,
+				actions,
+				objects
+			);
+		} catch (err) {
+			lastErr = err instanceof Error ? err : new Error(String(err));
+			if (i < configs.length - 1) {
+				console.warn(
+					`Cloudflare config #${i + 1} failed (${lastErr.message}). Trying backup token #${i + 2}...`
+				);
+			}
+		}
+	}
+	throw lastErr || new Error("All Cloudflare credentials failed.");
+};
+
 /**
  * Generates instructions using Cohere Chat API v2 (https://api.cohere.com/v2/chat).
  * Developers can create or manage API keys at:
  * https://dashboard.cohere.com/api-keys
  * Rate limits: https://docs.cohere.com/docs/rate-limits
  */
-const generateWithCohere = async (
+const generateWithCohereSingleKey = async (
+	apiKey: string,
+	preferredModel: string,
 	description: string,
 	actions: string,
 	objects: string
 ): Promise<InstructionGenerationResult> => {
-	const { apiKey, preferredModel } = getCohereConfig();
-	if (!apiKey) {
-		throw new Error(
-			"No Cohere API key configured. Set VITE_COHERE_API_KEY in .env (create a key at https://dashboard.cohere.com/api-keys)."
-		);
-	}
-
 	const models = Array.from(
 		new Set([preferredModel, ...COHERE_FALLBACK_MODELS])
 	);
@@ -1113,6 +1261,32 @@ const generateWithCohere = async (
 	);
 };
 
+const generateWithCohere = async (
+	description: string,
+	actions: string,
+	objects: string
+): Promise<InstructionGenerationResult> => {
+	const keys = getCohereApiKeys();
+	if (keys.length === 0) {
+		throw new Error(
+			"No Cohere API key configured. Set VITE_COHERE_API_KEY in .env (create a key at https://dashboard.cohere.com/api-keys)."
+		);
+	}
+	const { preferredModel } = getCohereConfig();
+	return runWithKeyFallback(
+		keys,
+		(key) =>
+			generateWithCohereSingleKey(
+				key,
+				preferredModel,
+				description,
+				actions,
+				objects
+			),
+		"Cohere"
+	);
+};
+
 export interface DurationEstimateResult {
 	estimate: string;
 	providerLabel: string;
@@ -1212,6 +1386,9 @@ Respond with ONLY a short time estimate (e.g., "5-10 minutes", "30-45 minutes", 
 							generationConfig: {
 								maxOutputTokens: 200,
 								temperature: 0.2,
+								...(candidateModel === "gemini-3-flash-preview"
+									? { thinkingConfig: { thinkingLevel: "minimal" } }
+									: {}),
 							},
 						}),
 					}
@@ -1244,7 +1421,123 @@ Respond with ONLY a short time estimate (e.g., "5-10 minutes", "30-45 minutes", 
 		}
 	}
 
-	// 3. Fallback to OpenRouter primary model
+	// 3. Fallback to Cloudflare Workers AI (GLM-4.7-Flash)
+	const cf = getCloudflareConfig();
+	if (cf.accountId && cf.apiToken) {
+		try {
+			const controller = new AbortController();
+			const timeoutId = setTimeout(() => controller.abort(), 15000);
+			const response = await fetch(
+				`/api/cloudflare-ai/accounts/${encodeURIComponent(
+					cf.accountId
+				)}/ai/v1/chat/completions`,
+				{
+					method: "POST",
+					headers: {
+						Authorization: `Bearer ${cf.apiToken}`,
+						"Content-Type": "application/json",
+					},
+					signal: controller.signal,
+					body: JSON.stringify({
+						model: cf.model,
+						stream: false,
+						max_tokens: 120,
+						temperature: 0.2,
+						chat_template_kwargs: { enable_thinking: false },
+						messages: [
+							{
+								role: "system",
+								content:
+									"Provide ONLY a concise realistic human time estimate (e.g., '10-15 minutes').",
+							},
+							{ role: "user", content: prompt },
+						],
+					}),
+				}
+			);
+			clearTimeout(timeoutId);
+			if (response.ok) {
+				const data = await response.json();
+				const text =
+					typeof data?.choices?.[0]?.message?.content === "string"
+						? data.choices[0].message.content
+								.replace(/\u2011/g, "-")
+								.replace(/\u202f/g, " ")
+								.trim()
+						: "";
+				if (text) {
+					return {
+						estimate: text,
+						providerLabel: "Cloudflare",
+						model: data?.model || cf.model,
+					};
+				}
+			}
+			errors.push(`Cloudflare HTTP ${response.status}`);
+		} catch (error) {
+			errors.push(
+				`Cloudflare: ${error instanceof Error ? error.message : String(error)}`
+			);
+		}
+	}
+
+	// 4. Fallback to Cohere (command-a-03-2025)
+	const cohere = getCohereConfig();
+	if (cohere.apiKey) {
+		try {
+			const controller = new AbortController();
+			const timeoutId = setTimeout(() => controller.abort(), 15000);
+			const response = await fetch("https://api.cohere.com/v2/chat", {
+				method: "POST",
+				headers: {
+					Authorization: `Bearer ${cohere.apiKey}`,
+					"Content-Type": "application/json",
+				},
+				signal: controller.signal,
+				body: JSON.stringify({
+					model: cohere.preferredModel,
+					max_tokens: 80,
+					temperature: 0.2,
+					messages: [
+						{
+							role: "system",
+							content:
+								"Provide ONLY a concise realistic human time estimate (e.g., '10-15 minutes').",
+						},
+						{ role: "user", content: prompt },
+					],
+				}),
+			});
+			clearTimeout(timeoutId);
+			if (response.ok) {
+				const data = await response.json();
+				const parts = data?.message?.content;
+				const text = Array.isArray(parts)
+					? parts
+							.filter((p: any) => p && typeof p.text === "string" && p.type === "text")
+							.map((p: any) => p.text)
+							.join("")
+							.replace(/\u2011/g, "-")
+							.replace(/\u202f/g, " ")
+							.trim()
+					: "";
+				if (text) {
+					return {
+						estimate: text,
+						providerLabel: "Cohere",
+						model: cohere.preferredModel,
+					};
+				}
+			}
+			errors.push(`Cohere HTTP ${response.status}`);
+		} catch (error) {
+			errors.push(
+				`Cohere: ${error instanceof Error ? error.message : String(error)}`
+			);
+		}
+	}
+
+	// 5. Fallback to OpenRouter primary model
 	const orKey = getOpenRouterApiKey();
 	if (orKey) {
 		const siteUrl =
@@ -1324,6 +1617,308 @@ export const generateDurationEstimate = async (
 		objects
 	);
 	return result.estimate;
+};
+
+const normalizeDurationText = (raw: string): string =>
+	raw
+		.replace(/\u2011/g, "-")
+		.replace(/\u202f/g, " ")
+		.replace(/^\*+|\*+$/g, "")
+		.replace(/\.$/, "")
+		.trim();
+
+/**
+ * Estimates realistic human completion time using a SPECIFIC provider/model
+ * (e.g., "2-3 hours", "10-15 minutes"). Does NOT return LLM response time.
+ */
+export const generateDurationEstimateForProvider = async (
+	provider: ObjActSeqProviderId,
+	description: string,
+	actions: string,
+	objects: string
+): Promise<DurationEstimateResult> => {
+	const prompt = `Based on the following task information, provide a realistic human estimated duration for completing this task in real life:
+
+Description: ${description}
+Actions: ${actions}
+Objects: ${objects}
+
+Respond with ONLY a short time estimate (e.g., "5-10 minutes", "30-45 minutes", "1-2 hours"). No explanation.`;
+
+	const systemMsg =
+		"Provide ONLY a concise realistic human time estimate (e.g., '10-15 minutes').";
+
+	if (provider === "groq") {
+		if (GROQ_KEYS.length === 0) throw new Error("No Groq API key configured");
+		let lastErr = "Groq failed";
+		for (const key of GROQ_KEYS) {
+			try {
+				const controller = new AbortController();
+				const tid = setTimeout(() => controller.abort(), 18000);
+				const res = await fetch(
+					"https://api.groq.com/openai/v1/chat/completions",
+					{
+						method: "POST",
+						headers: {
+							Authorization: `Bearer ${key}`,
+							"Content-Type": "application/json",
+						},
+						signal: controller.signal,
+						body: JSON.stringify({
+							model: GROQ_MODEL,
+							messages: [
+								{ role: "system", content: systemMsg },
+								{ role: "user", content: prompt },
+							],
+							max_tokens: 512,
+							reasoning_effort: "low",
+							temperature: 0.2,
+						}),
+					}
+				);
+				clearTimeout(tid);
+				if (res.status === 429) {
+					lastErr = "HTTP 429 rate limit";
+					continue;
+				}
+				if (!res.ok) {
+					lastErr = `HTTP ${res.status}`;
+					continue;
+				}
+				const data = await res.json();
+				const text = normalizeDurationText(
+					data?.choices?.[0]?.message?.content || ""
+				);
+				if (text) return { estimate: text, providerLabel: "Groq", model: GROQ_MODEL };
+				lastErr = "Empty response";
+			} catch (e) {
+				lastErr = e instanceof Error ? e.message : String(e);
+			}
+		}
+		throw new Error(lastErr);
+	}
+
+	if (provider === "gemini") {
+		const geminiKeys = getGeminiApiKeys();
+		if (geminiKeys.length === 0) throw new Error("No Gemini API key configured");
+		let lastErr = "Gemini failed";
+		for (const geminiKey of geminiKeys) {
+			for (const candidateModel of GEMINI_FALLBACK_MODELS.slice(0, 2)) {
+				try {
+					const controller = new AbortController();
+					const tid = setTimeout(() => controller.abort(), 18000);
+					const res = await fetch(
+						`https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:generateContent?key=${encodeURIComponent(
+							geminiKey
+						)}`,
+						{
+							method: "POST",
+							headers: { "Content-Type": "application/json" },
+							signal: controller.signal,
+							body: JSON.stringify({
+								contents: [{ role: "user", parts: [{ text: prompt }] }],
+								generationConfig: {
+									maxOutputTokens: 200,
+									temperature: 0.2,
+									...(candidateModel === "gemini-3-flash-preview"
+										? { thinkingConfig: { thinkingLevel: "minimal" } }
+										: {}),
+								},
+							}),
+						}
+					);
+					clearTimeout(tid);
+					if (!res.ok) {
+						lastErr = `HTTP ${res.status}`;
+						continue;
+					}
+					const data = await res.json();
+					const text = normalizeDurationText(extractGeminiText(data));
+					if (text)
+						return { estimate: text, providerLabel: "Gemini", model: candidateModel };
+					lastErr = "Empty response";
+				} catch (e) {
+					lastErr = e instanceof Error ? e.message : String(e);
+				}
+			}
+		}
+		throw new Error(lastErr);
+	}
+
+	if (provider === "cloudflare") {
+		const cfConfigs = getCloudflareConfigs();
+		if (cfConfigs.length === 0)
+			throw new Error("Cloudflare credentials missing");
+		let lastErr = "Cloudflare failed";
+		for (const cf of cfConfigs) {
+			const controller = new AbortController();
+			const tid = setTimeout(() => controller.abort(), 18000);
+			try {
+				const res = await fetch(
+					`/api/cloudflare-ai/accounts/${encodeURIComponent(
+						cf.accountId
+					)}/ai/v1/chat/completions`,
+					{
+						method: "POST",
+						headers: {
+							Authorization: `Bearer ${cf.apiToken}`,
+							"Content-Type": "application/json",
+						},
+						signal: controller.signal,
+						body: JSON.stringify({
+							model: cf.model,
+							stream: false,
+							max_tokens: 120,
+							temperature: 0.2,
+							chat_template_kwargs: { enable_thinking: false },
+							messages: [
+								{ role: "system", content: systemMsg },
+								{ role: "user", content: prompt },
+							],
+						}),
+					}
+				);
+				clearTimeout(tid);
+				if (!res.ok) {
+					lastErr = `HTTP ${res.status}`;
+					continue;
+				}
+				const data = await res.json();
+				const text = normalizeDurationText(
+					typeof data?.choices?.[0]?.message?.content === "string"
+						? data.choices[0].message.content
+						: ""
+				);
+				if (!text) {
+					lastErr = "Empty response";
+					continue;
+				}
+				return {
+					estimate: text,
+					providerLabel: "Cloudflare",
+					model: data?.model || cf.model,
+				};
+			} catch (e) {
+				clearTimeout(tid);
+				lastErr = e instanceof Error ? e.message : String(e);
+			}
+		}
+		throw new Error(lastErr);
+	}
+
+	if (provider === "cohere") {
+		const cohereKeys = getCohereApiKeys();
+		if (cohereKeys.length === 0) throw new Error("No Cohere API key configured");
+		const { preferredModel } = getCohereConfig();
+		let lastErr = "Cohere failed";
+		for (const apiKey of cohereKeys) {
+			for (const candidateModel of [preferredModel, "command-r-08-2024"]) {
+				try {
+					const controller = new AbortController();
+					const tid = setTimeout(() => controller.abort(), 18000);
+					const res = await fetch("https://api.cohere.com/v2/chat", {
+						method: "POST",
+						headers: {
+							Authorization: `Bearer ${apiKey}`,
+							"Content-Type": "application/json",
+						},
+						signal: controller.signal,
+						body: JSON.stringify({
+							model: candidateModel,
+							max_tokens: 80,
+							temperature: 0.2,
+							messages: [
+								{ role: "system", content: systemMsg },
+								{ role: "user", content: prompt },
+							],
+						}),
+					});
+					clearTimeout(tid);
+					if (!res.ok) {
+						lastErr = `HTTP ${res.status}`;
+						continue;
+					}
+					const data = await res.json();
+					const parts = data?.message?.content;
+					const text = normalizeDurationText(
+						Array.isArray(parts)
+							? parts
+									.filter((p: any) => p && typeof p.text === "string" && p.type === "text")
+									.map((p: any) => p.text)
+									.join("")
+							: ""
+					);
+					if (text)
+						return { estimate: text, providerLabel: "Cohere", model: candidateModel };
+					lastErr = "Empty response";
+				} catch (e) {
+					lastErr = e instanceof Error ? e.message : String(e);
+				}
+			}
+		}
+		throw new Error(lastErr);
+	}
+
+	// OpenRouter
+	const orKeys = getOpenRouterApiKeys();
+	if (orKeys.length === 0) throw new Error("No OpenRouter API key configured");
+	const siteUrl =
+		typeof window !== "undefined" ? window.location.origin : "http://localhost:5173";
+	let lastErr = "OpenRouter failed";
+	for (const orKey of orKeys) {
+		for (const candidateModel of OPENROUTER_FALLBACK_MODELS) {
+			try {
+				const controller = new AbortController();
+				const tid = setTimeout(() => controller.abort(), 18000);
+				const payload: Record<string, unknown> = {
+					model: candidateModel,
+					stream: false,
+					messages: [
+						{ role: "system", content: systemMsg },
+						{ role: "user", content: prompt },
+					],
+					max_tokens: 120,
+					temperature: 0.2,
+				};
+				if (candidateModel === "nvidia/nemotron-3.5-lightning:free") {
+					payload.reasoning = { enabled: false };
+				}
+				const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+					method: "POST",
+					headers: {
+						Authorization: `Bearer ${orKey}`,
+						"HTTP-Referer": siteUrl,
+						"X-Title": "Instruction Sequencing AI Agent - ISAA",
+						"Content-Type": "application/json",
+					},
+					signal: controller.signal,
+					body: JSON.stringify(payload),
+				});
+				clearTimeout(tid);
+				if (!res.ok) {
+					lastErr = res.status === 429 ? "HTTP 429 (quota limit)" : `HTTP ${res.status}`;
+					continue;
+				}
+				const data = await res.json();
+				const text = normalizeDurationText(
+					typeof data?.choices?.[0]?.message?.content === "string"
+						? data.choices[0].message.content
+						: ""
+				);
+				if (text) {
+					return {
+						estimate: text,
+						providerLabel: "OpenRouter",
+						model: data?.model || candidateModel,
+					};
+				}
+				lastErr = "Empty response";
+			} catch (e) {
+				lastErr = e instanceof Error ? e.message : String(e);
+			}
+		}
+	}
+	throw new Error(lastErr);
 };
 
 export const generateInstructionsWithTiming = async (

@@ -32,6 +32,8 @@ import {
 	toIsoUtc,
 	calculateTE,
 	escapeHtml,
+	ISAA_INSTRUCTION_TYPES,
+	normalizeInstructionType,
 } from "../utils/evaluation";
 
 function Chat() {
@@ -42,6 +44,7 @@ function Chat() {
 	const [editingIndex, setEditingIndex] = useState(-1);
 	const [editingText, setEditingText] = useState("");
 	const [editingType, setEditingType] = useState("");
+	const [typeEditModal, setTypeEditModal] = useState(null);
 	const [reviewMode, setReviewMode] = useState(false);
 	const [currentReviewIndex, setCurrentReviewIndex] = useState(0);
 	const [finalResults, setFinalResults] = useState(null);
@@ -76,6 +79,40 @@ function Chat() {
 		currentInstructions.length > 0
 			? Math.round((acceptedCount / currentInstructions.length) * 100)
 			: 0;
+
+	const handleSelectStepType = (stepNum, newType, scope = "final") => {
+		const normalized = normalizeInstructionType(newType);
+		if (scope === "review") {
+			setCurrentInstructions((prev) =>
+				prev.map((inst, idx) =>
+					idx + 1 === stepNum ? { ...inst, type: normalized } : inst
+				)
+			);
+			setTypeEditModal(null);
+			return;
+		}
+
+		// Sync across finalResults.instructions, dependencies, evaluation & Excel dataset
+		const nextInstructions = finalResults?.instructions
+			? finalResults.instructions.map((inst, idx) =>
+					idx + 1 === stepNum ? { ...inst, type: normalized } : inst
+			  )
+			: [];
+		if (finalResults) {
+			setFinalResults({ ...finalResults, instructions: nextInstructions });
+		}
+		const nextDeps = dependencies.map((d) =>
+			Number(d.step) === stepNum ? { ...d, classification: normalized } : d
+		);
+		setDependencies(nextDeps);
+		setCurrentInstructions((prev) =>
+			prev.map((inst, idx) =>
+				idx + 1 === stepNum ? { ...inst, type: normalized } : inst
+			)
+		);
+		recomputeEvaluation(nextDeps);
+		setTypeEditModal(null);
+	};
 
 	const recomputeEvaluation = (depsList, metaOverride = null) => {
 		const reqId = activeRequestId || createRequestId("CF");
@@ -381,7 +418,9 @@ function Chat() {
 	const handleEditInstruction = () => {
 		setEditingIndex(currentReviewIndex);
 		setEditingText(currentInstructions[currentReviewIndex].instruction);
-		setEditingType(currentInstructions[currentReviewIndex].type);
+		setEditingType(
+			normalizeInstructionType(currentInstructions[currentReviewIndex].type)
+		);
 	};
 
 	const handleUpdateInstruction = () => {
@@ -746,9 +785,23 @@ function Chat() {
 											)}
 											)
 										</span>
-										<span className="px-2.5 py-1 bg-blue-100 text-blue-800 rounded-full border border-blue-200 font-semibold">
+										<button
+											type="button"
+											onClick={() =>
+												setTypeEditModal({
+													stepNum: currentReviewIndex + 1,
+													currentType: normalizeInstructionType(
+														currentInstructions[currentReviewIndex]?.type
+													),
+													scope: "review",
+												})
+											}
+											title="Click to select instruction type"
+											className="px-2.5 py-1 bg-blue-100 hover:bg-blue-200 text-blue-800 rounded-full border border-blue-200 font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+										>
 											{currentInstructions[currentReviewIndex]?.type}
-										</span>
+											<Pencil className="w-3 h-3 opacity-80" />
+										</button>
 									</div>
 								</div>
 
@@ -760,13 +813,32 @@ function Chat() {
 											className="w-full p-3 border border-indigo-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white text-sm"
 											rows="3"
 										/>
-										<input
-											type="text"
-											value={editingType}
-											onChange={(e) => setEditingType(e.target.value)}
-											className="w-full p-2.5 border border-indigo-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white text-sm"
-											placeholder="Instruction type"
-										/>
+										<div className="space-y-1.5">
+											<label className="block text-xs font-semibold text-indigo-900">
+												Instruction Type (Click to Select):
+											</label>
+											<div className="flex flex-wrap gap-1.5">
+												{ISAA_INSTRUCTION_TYPES.map((t) => {
+													const isSelected =
+														normalizeInstructionType(editingType) === t;
+													return (
+														<button
+															key={t}
+															type="button"
+															onClick={() => setEditingType(t)}
+															className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-all inline-flex items-center gap-1 cursor-pointer ${
+																isSelected
+																	? "bg-blue-600 text-white border-blue-600 shadow-sm ring-2 ring-blue-200"
+																	: "bg-white hover:bg-blue-50 text-slate-700 border-slate-300"
+															}`}
+														>
+															{isSelected && <Check className="w-3 h-3" />}
+															{t}
+														</button>
+													);
+												})}
+											</div>
+										</div>
 										<div className="flex space-x-2">
 											<button
 												onClick={handleUpdateInstruction}
@@ -901,9 +973,24 @@ function Chat() {
 														)}
 														Step {index + 1}
 													</span>
-													<span className="px-2.5 py-0.5 bg-blue-100 text-blue-800 text-xs font-medium rounded-full whitespace-nowrap">
-														{instruction.type}
-													</span>
+													<button
+														type="button"
+														onClick={(e) => {
+															e.stopPropagation();
+															setTypeEditModal({
+																stepNum: index + 1,
+																currentType: normalizeInstructionType(
+																	depInfo?.classification || instruction.type
+																),
+																scope: "final",
+															});
+														}}
+														title="Click to select instruction type"
+														className="px-2.5 py-0.5 bg-blue-100 hover:bg-blue-200 text-blue-800 text-xs font-semibold rounded-full whitespace-nowrap inline-flex items-center gap-1 border border-blue-200 transition-colors cursor-pointer"
+													>
+														{depInfo?.classification || instruction.type}
+														<Pencil className="w-2.5 h-2.5 opacity-80" />
+													</button>
 												</div>
 												<p className="text-gray-700 text-sm leading-relaxed break-words">
 													{instruction.instruction}
@@ -1010,7 +1097,23 @@ function Chat() {
 																	: objectsInvolved || "—"}
 															</td>
 															<td className="px-3 py-2.5 whitespace-nowrap">
-																{classification || "Simple Instruction"}
+																<button
+																	type="button"
+																	onClick={() =>
+																		setTypeEditModal({
+																			stepNum: step,
+																			currentType: normalizeInstructionType(
+																				classification
+																			),
+																			scope: "final",
+																		})
+																	}
+																	title="Click to select instruction type"
+																	className="px-2.5 py-0.5 bg-blue-100 hover:bg-blue-200 text-blue-800 text-xs font-semibold rounded-full inline-flex items-center gap-1 border border-blue-200 transition-colors cursor-pointer"
+																>
+																	{classification || "Simple Instruction"}
+																	<Pencil className="w-2.5 h-2.5 opacity-80" />
+																</button>
 															</td>
 															<td className="px-3 py-2.5 whitespace-nowrap">
 																<span
@@ -1203,6 +1306,69 @@ function Chat() {
 					<div ref={messagesEndRef} />
 				</div>
 			</div>
+
+			{/* Select Instruction Type Option Modal (Click Option Pills — NO Dropdown) */}
+			{typeEditModal && (
+				<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
+					<div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+						<div className="flex items-center justify-between pb-3 border-b border-slate-100">
+							<div className="flex items-center gap-2.5">
+								<span className="w-7 h-7 rounded-full bg-blue-100 text-blue-700 text-xs font-bold flex items-center justify-center">
+									{typeEditModal.stepNum}
+								</span>
+								<h3 className="font-bold text-slate-900 text-base">
+									Select Instruction Type (Step {typeEditModal.stepNum})
+								</h3>
+							</div>
+							<button
+								type="button"
+								onClick={() => setTypeEditModal(null)}
+								className="text-slate-400 hover:text-slate-700 p-1 rounded-lg"
+							>
+								<XCircle className="w-5 h-5" />
+							</button>
+						</div>
+						<p className="text-xs text-slate-600">
+							Click any ISAA instruction type option below to apply immediately:
+						</p>
+						<div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+							{ISAA_INSTRUCTION_TYPES.map((type) => {
+								const isSelected = typeEditModal.currentType === type;
+								return (
+									<button
+										key={type}
+										type="button"
+										onClick={() =>
+											handleSelectStepType(
+												typeEditModal.stepNum,
+												type,
+												typeEditModal.scope
+											)
+										}
+										className={`text-left px-3 py-2.5 rounded-xl text-xs font-semibold border transition-all flex items-center justify-between gap-2 cursor-pointer ${
+											isSelected
+												? "bg-blue-600 text-white border-blue-600 shadow-sm ring-2 ring-blue-200"
+												: "bg-slate-50 hover:bg-blue-50 text-slate-800 border-slate-200 hover:border-blue-300"
+										}`}
+									>
+										<span>{type}</span>
+										{isSelected && <Check className="w-3.5 h-3.5 flex-shrink-0" />}
+									</button>
+								);
+							})}
+						</div>
+						<div className="flex justify-end pt-2">
+							<button
+								type="button"
+								onClick={() => setTypeEditModal(null)}
+								className="px-4 py-1.5 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-100 border border-slate-200"
+							>
+								Close
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
 
 			{/* Fixed Input Area */}
 			<div className="border-t border-slate-200 px-4 py-4 bg-white flex-shrink-0">

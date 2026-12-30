@@ -364,7 +364,7 @@ Output ONLY the HTML container with no markdown code fences:
 											content: prompt,
 										},
 									],
-									max_tokens: 2800,
+									max_tokens: 4500,
 									temperature: 0.6,
 								}),
 							}

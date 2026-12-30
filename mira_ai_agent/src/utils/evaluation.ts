@@ -1,5 +1,59 @@
-export const CALCULATION_VERSION = "2.0.0";
+/**
+ * ============================================================================
+ * ISAA / MIRA & TIMEARENA — CENTRAL EVALUATION FORMULAS (SINGLE SOURCE OF TRUTH)
+ * File: mira_ai_agent/src/utils/evaluation.ts
+ * ============================================================================
+ * All flows (CustomFlow, ObjActSeq, SeqParallelo) and all Excel reports import
+ * their calculations directly from this file:
+ *
+ *  1. Average Progress Score (AS):     AS = SUM(P_i) / N
+ *  2. Completion Speed (CS):           CS = SUM(P_i) / SUM(T_i)   (single task: P_i / T_i)
+ *  3. Task Completion Rate (CR):       CR = (S / N) * 100 = (SUM(S_i) / N) * 100
+ *  4. Average Completion Time (CT):    CT = SUM_{i in S}(T_i) / |S|  (N/A if |S| = 0)
+ *  5. Individual Task Progress (P_i):  P_i = (Completed Actions/Subtasks / Total) * 100
+ *                                      (Equal-weight task progress; not official TimeArena formula)
+ *  6. Binary Completion Status (S_i):  1 if all mandatory goals satisfied, else 0
+ *  7. Total Execution Time (TET):      TET = T_end - T_start
+ *  8. Sequential TET:                  TET_seq = SUM(T(A_i))
+ *  9. Parallel TET:                    TET_par = MAX(T(A_i))
+ * 10. Sequential-Parallel TET:        TET = SUM(T(S_j)) + SUM(MAX_{i in P_k}(T(A_i)))
+ * 11. Subtask Count Rule:             Subtasks = max(0, n - 1)
+ * 12. Domain-wise Evaluation:         AS, CS, CR, CT computed independently per Task Domain
+ * ============================================================================
+ */
+
+export const CALCULATION_VERSION = "2.3.0";
 export const EVALUATION_LOG_KEY = "isaa_evaluation_log_v1";
+
+/**
+ * Canonical ISAA Protocol Instruction Types — used by select-only dropdowns
+ * across CustomFlow, ObjActSeq, and SeqParallelo (no free-text typing).
+ */
+export const ISAA_INSTRUCTION_TYPES = [
+	"Simple Instruction",
+	"Instruction with Purpose",
+	"Instruction with Reason",
+	"Instruction in Sequence",
+	"Exclusive Instruction",
+	"Mandatory Instruction",
+] as const;
+
+export type IsaaInstructionType = (typeof ISAA_INSTRUCTION_TYPES)[number];
+
+/**
+ * Maps any LLM-returned instruction classification string to the closest
+ * canonical ISAA_INSTRUCTION_TYPES dropdown option.
+ */
+export const normalizeInstructionType = (raw?: string | null): IsaaInstructionType => {
+	const t = (raw || "").trim().toLowerCase();
+	if (t.includes("purpose") || t.includes("goal")) return "Instruction with Purpose";
+	if (t.includes("reason") || t.includes("because")) return "Instruction with Reason";
+	if (t.includes("sequence") || t.includes("sequential")) return "Instruction in Sequence";
+	if (t.includes("exclusive") || t.includes("alternative") || t.includes("choice"))
+		return "Exclusive Instruction";
+	if (t.includes("mandatory") || t.includes("required")) return "Mandatory Instruction";
+	return "Simple Instruction";
+};
 
 export type TaskStatus = "SUCCESS" | "FAILED" | "IN_PROGRESS";
 export type StepStatus = "SUCCESS" | "FAILED" | "IN_PROGRESS";
@@ -76,10 +130,17 @@ export interface RequestSummary {
 	successfulTaskCount: number;
 	failedTaskCount: number;
 	inProgressTaskCount: number;
-	averageProgressScore: number; // AS (0-100)
-	completionRate: number | null; // CR (0-100), terminal tasks only
+	averageProgressScore: number; // AS (0-100): SUM(P_i) / N
+	completionSpeedPerSec: number | null; // CS (sec): SUM(P_i) / SUM(T_i)
+	completionSpeedPerMin: number | null; // CS (min): SUM(P_i) / SUM(T_i)
+	completionRate: number | null; // CR (0-100), terminal tasks only: (SUM(S_i) / N) * 100
 	totalExecutionTimeMs: number | null; // Wall-clock max(end) - min(start)
-	averageCompletionTimeMs: number | null; // CT, successful tasks only
+	averageCompletionTimeMs: number | null; // CT, successful tasks only: SUM_{i in S}(T_i) / |S|
+}
+
+export interface DomainMetricsSummary {
+	domain: string;
+	summary: RequestSummary;
 }
 
 export interface SeqParallelAnalysisRecord {
@@ -130,7 +191,9 @@ export const round2 = (value: number): number => {
 };
 
 /**
- * Rule: If total tasks/steps is n, subtask count is always n - 1 (clamped >= 0).
+ * [FORMULA 11] Subtask Count Rule
+ * Rule: If the total number of tasks/steps is n, the number of subtasks is always n - 1.
+ * Formula: Subtasks = max(0, n - 1)
  */
 export const calculateSubtaskCount = (totalCount: number): number => {
 	if (!Number.isFinite(totalCount) || totalCount <= 0) return 0;
@@ -138,19 +201,29 @@ export const calculateSubtaskCount = (totalCount: number): number => {
 };
 
 /**
- * Maximum Progress Score: MPS = (ST / TT) * 100, clamped to [0, 100].
+ * [FORMULA 5] Individual Task Progress Score (P_i / MPS) — n - 1 Rule
+ * Formula: P_i = (min(completed, max(0, n - 1)) / n) * 100
+ * Example: For n = 5 total steps (Subtasks = 4), max progress = (4 / 5) * 100 = 80.0%.
+ *          For n = 6 total steps (Subtasks = 5), max progress = (5 / 6) * 100 = 83.33%.
+ * Note: Binary Task Status (SUCCESS/FAILED) still checks that ALL mandatory steps pass.
  */
 export const calculateMPS = (
 	completedSteps: number,
 	totalSteps: number
 ): number => {
 	if (!Number.isFinite(totalSteps) || totalSteps <= 0) return 0;
-	const safeCompleted = Math.min(Math.max(0, completedSteps), totalSteps);
+	const maxSubtasks = calculateSubtaskCount(totalSteps);
+	const safeCompleted = Math.min(Math.max(0, completedSteps), maxSubtasks);
 	return round2((safeCompleted / totalSteps) * 100);
 };
 
 /**
- * Average Progress Score: AS = sum(MPS_i) / NT.
+ * [FORMULA 1] Average Progress Score (AS)
+ * Formula: AS = SUM(P_i) / N
+ * Where:
+ *   P_i = progress percentage achieved in task i (0-100)
+ *   N   = total number of evaluated tasks
+ * Direction: Higher is better.
  */
 export const calculateAS = (mpsValues: number[]): number => {
 	if (!Array.isArray(mpsValues) || mpsValues.length === 0) return 0;
@@ -159,7 +232,9 @@ export const calculateAS = (mpsValues: number[]): number => {
 };
 
 /**
- * Total Execution Time: TE = EndTime - StartTime (ms internally).
+ * [FORMULA 7] Total Execution Time (TET / TE)
+ * Formula: TET = T_end - T_start
+ * Stored internally in milliseconds (ms) for precision; formatted in seconds (s) in UI/Excel.
  */
 export const calculateTE = (
 	startMs: number | null | undefined,
@@ -176,6 +251,11 @@ export const calculateTE = (
 	return Math.max(0, endMs - startMs);
 };
 
+/**
+ * [FORMULA 8] Sequential Execution Time (TET_seq)
+ * Formula: TET_seq = SUM_{i=1}^{n} T(A_i)
+ * Used when actions execute one after another.
+ */
 export const calculateSequentialTET = (durationsMs: number[]): number => {
 	return durationsMs.reduce(
 		(acc, d) => acc + (Number.isFinite(d) && d > 0 ? d : 0),
@@ -183,14 +263,40 @@ export const calculateSequentialTET = (durationsMs: number[]): number => {
 	);
 };
 
+/**
+ * [FORMULA 9] Parallel Execution Time (TET_par)
+ * Formula: TET_par = MAX_{1 <= i <= n} T(A_i)
+ * Used when actions execute simultaneously in a parallel group.
+ */
 export const calculateParallelTET = (durationsMs: number[]): number => {
 	const valid = durationsMs.filter((d) => Number.isFinite(d) && d > 0);
 	return valid.length > 0 ? Math.max(...valid) : 0;
 };
 
 /**
- * Completion Speed: CS = MPS / TE.
- * Returns null if TE <= 0 or missing (displayed as N/A, never Infinity).
+ * [FORMULA 10] Combined Sequential-Parallel Execution Time (TET)
+ * Formula: TET = SUM_{j=1}^{m} T(S_j) + SUM_{k=1}^{p} MAX_{i in P_k} T(A_i)
+ * Where:
+ *   S_j = sequential stage durations
+ *   P_k = arrays of action durations executed simultaneously inside parallel group k
+ */
+export const calculateSeqParallelTET = (
+	sequentialDurationsMs: number[],
+	parallelGroupsMs: number[][]
+): number => {
+	const seqTotal = calculateSequentialTET(sequentialDurationsMs);
+	const parTotal = parallelGroupsMs.reduce(
+		(acc, group) => acc + calculateParallelTET(group),
+		0
+	);
+	return seqTotal + parTotal;
+};
+
+/**
+ * [FORMULA 2A] Single-Task Completion Speed (CS)
+ * Formula: CS = P_i / T_i  (special case of SUM(P_i)/SUM(T_i) for N = 1 task)
+ * Returns null if T_i <= 0 or missing (displayed as N/A, never Infinity).
+ * Direction: Higher is better.
  */
 export const calculateCS = (
 	mps: number,
@@ -206,15 +312,79 @@ export const calculateCS = (
 	return round2(mps / teInUnit);
 };
 
+/**
+ * [FORMULA 2B] Aggregate / Multi-Task Completion Speed (CS)
+ * Formula: CS = SUM_{i=1}^{N}(P_i) / SUM_{i=1}^{N}(T_i)
+ * Important: Uses total progress divided by TOTAL execution time (NOT average of individual speeds!).
+ * Example: If sum(P_i) = 180 and sum(T_i) = 75 min, then CS = 180 / 75 = 2.40.
+ * Returns null when total execution time <= 0 or no timed tasks exist.
+ * Direction: Higher is better.
+ */
+export const calculateAggregateCS = (
+	tasks: TaskEvaluation[],
+	unit: "sec" | "min" = "sec"
+): number | null => {
+	if (!Array.isArray(tasks) || tasks.length === 0) return null;
+	const timedTasks = tasks.filter(
+		(t) =>
+			typeof t.teMs === "number" &&
+			Number.isFinite(t.teMs) &&
+			t.teMs > 0
+	);
+	if (timedTasks.length === 0) return null;
+	const totalProgress = timedTasks.reduce(
+		(acc, t) => acc + (Number.isFinite(t.mps) ? t.mps : 0),
+		0
+	);
+	const totalTimeMs = timedTasks.reduce((acc, t) => acc + (t.teMs || 0), 0);
+	const divisor = unit === "sec" ? 1000 : 60000;
+	const totalTimeInUnit = totalTimeMs / divisor;
+	if (totalTimeInUnit <= 0) return null;
+	return round2(totalProgress / totalTimeInUnit);
+};
+
+/**
+ * [FORMULA 6] Binary Task Completion Indicator (S_i)
+ * Formula:
+ *   S_i = 1  if all mandatory goals / steps are satisfied
+ *   S_i = 0  otherwise
+ */
+export const calculateBinaryCompletion = (
+	allMandatoryGoalsSatisfied: boolean
+): 1 | 0 => {
+	return allMandatoryGoalsSatisfied ? 1 : 0;
+};
+
+/**
+ * [FORMULA 3] Task Completion Rate (CR)
+ * Formula: CR = (S / N) * 100 = (SUM_{i=1}^{N} S_i / N) * 100
+ * Where:
+ *   S = number of successfully completed tasks (S_i = 1)
+ *   N = total number of terminal (evaluated) tasks (SUCCESS + FAILED)
+ * Direction: Higher is better.
+ */
 export const calculateCR = (tasks: TaskEvaluation[]): number | null => {
 	const terminal = tasks.filter(
 		(t) => t.status === "SUCCESS" || t.status === "FAILED"
 	);
 	if (terminal.length === 0) return null;
-	const succeeded = terminal.filter((t) => t.status === "SUCCESS").length;
+	const succeeded = terminal.reduce(
+		(acc, t) => acc + calculateBinaryCompletion(t.status === "SUCCESS"),
+		0
+	);
 	return round2((succeeded / terminal.length) * 100);
 };
 
+/**
+ * [FORMULA 4] Average Completion Time (CT)
+ * Formula: CT = SUM_{i in S}(T_i) / |S|
+ * Where:
+ *   S   = set of successfully completed tasks only
+ *   |S| = count of successfully completed tasks
+ *   T_i = execution time of successful task i
+ * Returns null (displayed as N/A) if no tasks succeeded.
+ * Direction: Lower is better.
+ */
 export const calculateCT = (tasks: TaskEvaluation[]): number | null => {
 	const successful = tasks.filter(
 		(t) =>
@@ -318,6 +488,161 @@ export const formatActionObject = (
 	if (objList.length > 0) return objList.join(", ");
 	if (actList.length > 0) return actList.join(", ");
 	return "—";
+};
+
+const ACTION_STOPWORDS = new Set([
+	"the", "a", "an", "and", "or", "to", "of", "in", "on", "at", "for", "with",
+	"from", "by", "into", "onto", "until", "then", "than", "as", "is", "are",
+	"was", "were", "be", "been", "being", "it", "its", "this", "that", "these",
+	"those", "your", "our", "their", "my", "all", "each", "every", "some", "any",
+	"before", "after", "while", "when", "where", "if", "because", "so", "make",
+	"do", "using", "use", "up", "out", "off", "over", "under", "again", "step",
+	"item", "items", "none", "n/a", "na", "properly", "carefully", "together",
+	"slowly", "quickly", "well", "ready", "clean", "dirty", "also", "both",
+]);
+
+const KNOWN_ACTION_VERBS = new Set([
+	"add", "activate", "align", "apply", "approve", "arrange", "assemble", "bake",
+	"blend", "boil", "brush", "build", "calibrate", "check", "chop", "clean",
+	"close", "collect", "combine", "configure", "connect", "cook", "cool", "cover",
+	"create", "cut", "deactivate", "deploy", "disconnect", "dispose", "dry", "empty",
+	"execute", "fetch", "fill", "filter", "find", "fold", "fry", "gather", "get",
+	"grind", "heat", "hold", "initialize", "insert", "inspect", "install", "label",
+	"let", "load", "locate", "log", "lubricate", "measure", "mix", "monitor", "mop",
+	"move", "open", "pack", "peel", "place", "plug", "position", "pour", "power",
+	"preheat", "prepare", "press", "process", "pull", "push", "put", "read", "record",
+	"remove", "repair", "replace", "rinse", "roll", "run", "sanitize", "saute",
+	"sauté", "scan", "scrape", "scrub", "seal", "select", "serve", "set", "shake",
+	"slice", "soak", "sort", "spray", "start", "steep", "stir", "stop", "store",
+	"sweep", "switch", "test", "tidy", "tighten", "transfer", "trim", "turn",
+	"unplug", "update", "vacuum", "verify", "wait", "warm", "wash", "wear", "weigh",
+	"whisk", "wipe", "wrap", "write",
+]);
+
+const cleanNonEmptyValue = (v?: string | null): string => {
+	const s = String(v ?? "").trim();
+	if (!s || s === "—" || s === "-" || s.toLowerCase() === "none" || s.toLowerCase() === "n/a") {
+		return "";
+	}
+	return s;
+};
+
+/**
+ * Splits any combined "actions → objects" string into two SEPARATE, ALWAYS NON-EMPTY
+ * `action` and `object` values for Excel exports.
+ * Falls back to extracting verbs & target nouns from the instruction and/or task name
+ * so Excel Action and Object columns are NEVER blank or "—".
+ */
+export const splitActionAndObject = (
+	raw?: string | null,
+	fallbackInstruction?: string | null,
+	fallbackTaskName?: string | null,
+	objectsList?: string[] | null
+): { action: string; object: string } => {
+	let action = "";
+	let object = "";
+
+	const rawStr = cleanNonEmptyValue(raw);
+	if (rawStr) {
+		const parts = rawStr.split(/\s*(?:→|->|&rarr;)\s*/);
+		if (parts.length >= 2) {
+			action = cleanNonEmptyValue(parts[0]);
+			object = cleanNonEmptyValue(parts.slice(1).join(", "));
+		} else {
+			// Single list without arrow: classify tokens into actions vs objects
+			const tokens = rawStr
+				.split(/[,;\n]+/)
+				.map((t) => t.trim())
+				.filter((t) => cleanNonEmptyValue(t) !== "");
+			const acts: string[] = [];
+			const objs: string[] = [];
+			tokens.forEach((tok) => {
+				const lower = tok.toLowerCase();
+				if (KNOWN_ACTION_VERBS.has(lower)) {
+					acts.push(tok);
+				} else {
+					objs.push(tok);
+				}
+			});
+			if (acts.length > 0) action = Array.from(new Set(acts)).join(", ");
+			if (objs.length > 0) object = Array.from(new Set(objs)).join(", ");
+		}
+	}
+
+	if (!object && Array.isArray(objectsList) && objectsList.length > 0) {
+		const cleanedObjs = objectsList
+			.map((o) => cleanNonEmptyValue(o))
+			.filter(Boolean);
+		if (cleanedObjs.length > 0) {
+			object = Array.from(new Set(cleanedObjs)).join(", ");
+		}
+	}
+
+	// Deterministic extraction from instruction text, then task name
+	const candidateSources = [fallbackInstruction, fallbackTaskName]
+		.map((s) => cleanNonEmptyValue(s))
+		.filter(Boolean);
+
+	for (const source of candidateSources) {
+		if (action && object) break;
+
+		const cleaned = source
+			.replace(/^(?:step\s*\d+[:.)]?\s*)/i, "")
+			.replace(/[.,;:!?()[\]{}"'`]/g, " ")
+			.replace(/\s+/g, " ")
+			.trim();
+		const words = cleaned.split(" ").filter(Boolean);
+		const lowerWords = words.map((w) => w.toLowerCase());
+
+		if (!action) {
+			const extractedActions: string[] = [];
+			// First check known verbs in the sentence
+			lowerWords.forEach((w) => {
+				if (KNOWN_ACTION_VERBS.has(w)) {
+					extractedActions.push(w);
+				}
+			});
+			// If none matched, take the leading imperative verb (first non-stopword token)
+			if (extractedActions.length === 0) {
+				const firstVerb = lowerWords.find(
+					(w) => w.length >= 2 && !/^\d+$/.test(w) && !ACTION_STOPWORDS.has(w)
+				);
+				if (firstVerb) extractedActions.push(firstVerb);
+			}
+			if (extractedActions.length > 0) {
+				action = Array.from(new Set(extractedActions)).join(", ");
+			}
+		}
+
+		if (!object) {
+			const actionSet = new Set(
+				action
+					.split(/,\s*/)
+					.map((a) => a.trim().toLowerCase())
+					.filter(Boolean)
+			);
+			const extractedObjects = words
+				.filter((w) => {
+					const lw = w.toLowerCase();
+					return (
+						lw.length >= 2 &&
+						!/^\d+$/.test(lw) &&
+						!ACTION_STOPWORDS.has(lw) &&
+						!KNOWN_ACTION_VERBS.has(lw) &&
+						!actionSet.has(lw)
+					);
+				})
+				.map((w) => w.toLowerCase());
+			if (extractedObjects.length > 0) {
+				object = Array.from(new Set(extractedObjects)).slice(0, 6).join(", ");
+			}
+		}
+	}
+
+	return {
+		action: action || "execute",
+		object: object || "task target",
+	};
 };
 
 /**
@@ -485,13 +810,12 @@ export const buildTaskEvaluation = (params: {
 			totalSteps > 0 &&
 			failedMandatory.length === 0;
 
-		if (allPassed) {
+		successIndicator = calculateBinaryCompletion(allPassed);
+		if (successIndicator === 1) {
 			status = "SUCCESS";
-			successIndicator = 1;
 			goalVerificationStatus = "PASS";
 		} else {
 			status = "FAILED";
-			successIndicator = 0;
 			goalVerificationStatus = "FAIL";
 		}
 	}
@@ -536,6 +860,14 @@ export const buildTaskEvaluation = (params: {
 	};
 };
 
+/**
+ * Computes overall summary metrics across a set of tasks using:
+ *   - AS = SUM(P_i) / N
+ *   - CS = SUM(P_i) / SUM(T_i)  (total progress / total time, in sec and min)
+ *   - CR = (SUM(S_i) / N_terminal) * 100
+ *   - CT = SUM_{i in S}(T_i) / |S|
+ *   - TET = max(T_end) - min(T_start)
+ */
 export const computeRequestSummary = (
 	tasks: TaskEvaluation[]
 ): RequestSummary => {
@@ -550,6 +882,8 @@ export const computeRequestSummary = (
 	const terminalTaskCount = successfulTaskCount + failedTaskCount;
 
 	const averageProgressScore = calculateAS(tasks.map((t) => t.mps));
+	const completionSpeedPerSec = calculateAggregateCS(tasks, "sec");
+	const completionSpeedPerMin = calculateAggregateCS(tasks, "min");
 	const completionRate = calculateCR(tasks);
 	const averageCompletionTimeMs = calculateCT(tasks);
 
@@ -572,10 +906,259 @@ export const computeRequestSummary = (
 		failedTaskCount,
 		inProgressTaskCount,
 		averageProgressScore,
+		completionSpeedPerSec,
+		completionSpeedPerMin,
 		completionRate,
 		totalExecutionTimeMs,
 		averageCompletionTimeMs,
 	};
+};
+
+export interface BestModelRecommendation {
+	winnerLabel: string;
+	winnerModel: string;
+	winnerStatus: TaskStatus;
+	reason: string;
+	highlights: string[];
+}
+
+/**
+ * Evaluates all compared AI models for the current task and suggests the best
+ * model with a clear, metric-backed explanation.
+ * Ranking criteria:
+ *   1. Binary Task Status (SUCCESS beats FAILED)
+ *   2. Higher Max Progress Score (MPS, using (n - 1) / n * 100)
+ *   3. Higher Completion Speed (CS) / Faster Total Execution Time (TE)
+ *   4. More complete, consistent step coverage
+ */
+export const getBestModelRecommendation = (
+	entries: Array<{ providerLabel: string; evaluation: TaskEvaluation }>
+): BestModelRecommendation | null => {
+	if (!entries || entries.length === 0) return null;
+
+	const sorted = [...entries].sort((a, b) => {
+		const aSuccess = a.evaluation.status === "SUCCESS" ? 1 : 0;
+		const bSuccess = b.evaluation.status === "SUCCESS" ? 1 : 0;
+		if (aSuccess !== bSuccess) return bSuccess - aSuccess;
+
+		if (Math.abs(b.evaluation.mps - a.evaluation.mps) > 0.01) {
+			return b.evaluation.mps - a.evaluation.mps;
+		}
+
+		const aTe =
+			typeof a.evaluation.teMs === "number" && a.evaluation.teMs > 0
+				? a.evaluation.teMs
+				: Number.POSITIVE_INFINITY;
+		const bTe =
+			typeof b.evaluation.teMs === "number" && b.evaluation.teMs > 0
+				? b.evaluation.teMs
+				: Number.POSITIVE_INFINITY;
+		if (aTe !== bTe) return aTe - bTe;
+
+		const aCs = a.evaluation.csPerSec ?? -1;
+		const bCs = b.evaluation.csPerSec ?? -1;
+		if (aCs !== bCs) return bCs - aCs;
+
+		return b.evaluation.totalSteps - a.evaluation.totalSteps;
+	});
+
+	const winner = sorted[0];
+	const runnerUp = sorted[1];
+	const wEval = winner.evaluation;
+	const highlights: string[] = [];
+	const parts: string[] = [];
+
+	if (wEval.status === "SUCCESS") {
+		highlights.push("Task Verified (SUCCESS)");
+		parts.push(
+			`achieved SUCCESS (${wEval.completedSteps}/${wEval.totalSteps} steps verified, ${wEval.subtaskCount} subtasks, ${wEval.mps.toFixed(1)}% Max Progress Score)`
+		);
+	} else {
+		highlights.push(`Highest Progress (${wEval.mps.toFixed(1)}%)`);
+		parts.push(
+			`had the best available result (${wEval.status}, ${wEval.mps.toFixed(1)}% Max Progress Score) — none of the models passed all checks`
+		);
+	}
+
+	if (typeof wEval.teMs === "number" && wEval.teMs > 0) {
+		highlights.push(`TE: ${formatDuration(wEval.teMs)}`);
+		if (
+			runnerUp &&
+			typeof runnerUp.evaluation.teMs === "number" &&
+			runnerUp.evaluation.teMs > wEval.teMs
+		) {
+			const diffSec = (runnerUp.evaluation.teMs - wEval.teMs) / 1000;
+			parts.push(
+				`finished in ${formatDuration(wEval.teMs)} (${diffSec.toFixed(2)} s faster than ${runnerUp.providerLabel})`
+			);
+		} else {
+			parts.push(`finished in ${formatDuration(wEval.teMs)}`);
+		}
+	}
+
+	if (typeof wEval.csPerSec === "number") {
+		highlights.push(`CS: ${formatCS(wEval.csPerSec)}`);
+		if (
+			runnerUp &&
+			typeof runnerUp.evaluation.csPerSec === "number" &&
+			wEval.csPerSec > runnerUp.evaluation.csPerSec
+		) {
+			parts.push(
+				`delivered higher Speed (CS: ${formatCS(wEval.csPerSec)} vs ${formatCS(runnerUp.evaluation.csPerSec)})`
+			);
+		}
+	}
+
+	if (
+		runnerUp &&
+		wEval.status === "SUCCESS" &&
+		runnerUp.evaluation.status !== "SUCCESS"
+	) {
+		parts.push(
+			`while ${runnerUp.providerLabel} failed verification`
+		);
+	}
+
+	return {
+		winnerLabel: winner.providerLabel,
+		winnerModel: wEval.model,
+		winnerStatus: wEval.status,
+		reason: `${winner.providerLabel} (${wEval.model}) is recommended for this task because it ${parts.join(", ")}.`,
+		highlights,
+	};
+};
+
+export interface BestModeRecommendation {
+	winnerMode: "Sequential" | "Parallel";
+	reason: string;
+	highlights: string[];
+}
+
+/**
+ * Compares Sequential vs Parallel execution records for SeqParallelo and
+ * suggests the best mode for the task with a clear metric-backed reason.
+ */
+export const getBestSeqParallelRecommendation = (
+	records: SeqParallelAnalysisRecord[]
+): BestModeRecommendation | null => {
+	const seq = records.find((r) => r.executionMode === "Sequential");
+	const par = records.find((r) => r.executionMode === "Parallel");
+	if (!seq && !par) return null;
+	if (seq && !par) {
+		return {
+			winnerMode: "Sequential",
+			reason: `Sequential mode is selected (${seq.totalTasks} steps, ${seq.maxProgressScore.toFixed(1)}% Max Progress Score, ${formatDuration(seq.totalExecutionTimeMs)}). Run Parallel mode too for a head-to-head comparison.`,
+			highlights: [seq.taskStatus, `TE: ${formatDuration(seq.totalExecutionTimeMs)}`],
+		};
+	}
+	if (!seq && par) {
+		return {
+			winnerMode: "Parallel",
+			reason: `Parallel mode is selected (${par.totalTasks} steps, ${par.maxProgressScore.toFixed(1)}% Max Progress Score, ${formatDuration(par.totalExecutionTimeMs)}). Run Sequential mode too for a head-to-head comparison.`,
+			highlights: [par.taskStatus, `TE: ${formatDuration(par.totalExecutionTimeMs)}`],
+		};
+	}
+
+	const seqOk = seq!.taskStatus === "SUCCESS" ? 1 : 0;
+	const parOk = par!.taskStatus === "SUCCESS" ? 1 : 0;
+	const seqTe = seq!.totalExecutionTimeMs ?? Number.POSITIVE_INFINITY;
+	const parTe = par!.totalExecutionTimeMs ?? Number.POSITIVE_INFINITY;
+	const parIndependent = par!.steps.filter((s) => {
+		const d = (s.dependsOn || "").trim().toLowerCase();
+		return !d || d === "none" || d === "—" || d === "-";
+	}).length;
+
+	let winner: SeqParallelAnalysisRecord;
+	let other: SeqParallelAnalysisRecord;
+
+	if (parOk !== seqOk) {
+		winner = parOk > seqOk ? par! : seq!;
+		other = parOk > seqOk ? seq! : par!;
+	} else if (Math.abs(par!.maxProgressScore - seq!.maxProgressScore) > 0.01) {
+		winner = par!.maxProgressScore > seq!.maxProgressScore ? par! : seq!;
+		other = par!.maxProgressScore > seq!.maxProgressScore ? seq! : par!;
+	} else if (parTe !== seqTe) {
+		winner = parTe < seqTe ? par! : seq!;
+		other = parTe < seqTe ? seq! : par!;
+	} else {
+		winner = parIndependent >= 2 ? par! : seq!;
+		other = winner === par ? seq! : par!;
+	}
+
+	const highlights: string[] = [
+		`${winner.taskStatus}`,
+		`MPS: ${winner.maxProgressScore.toFixed(1)}%`,
+		`TE: ${formatDuration(winner.totalExecutionTimeMs)}`,
+		`CS: ${formatCS(winner.speed)}`,
+	];
+
+	const reasons: string[] = [];
+	if (winner.taskStatus === "SUCCESS" && other.taskStatus !== "SUCCESS") {
+		reasons.push(`it passed all mandatory verification checks while ${other.executionMode} failed`);
+	} else {
+		reasons.push(`it achieved ${winner.taskStatus} (${winner.maxProgressScore.toFixed(1)}% Max Progress Score, ${winner.totalSubtasks} subtasks)`);
+	}
+
+	if (
+		typeof winner.totalExecutionTimeMs === "number" &&
+		typeof other.totalExecutionTimeMs === "number" &&
+		winner.totalExecutionTimeMs < other.totalExecutionTimeMs
+	) {
+		const diff = (other.totalExecutionTimeMs - winner.totalExecutionTimeMs) / 1000;
+		reasons.push(
+			`it completed ${diff.toFixed(2)} s faster (${formatDuration(winner.totalExecutionTimeMs)} vs ${formatDuration(other.totalExecutionTimeMs)})`
+		);
+	}
+
+	if (
+		typeof winner.speed === "number" &&
+		typeof other.speed === "number" &&
+		winner.speed > other.speed
+	) {
+		reasons.push(
+			`it delivered higher Completion Speed (CS: ${formatCS(winner.speed)} vs ${formatCS(other.speed)})`
+		);
+	}
+
+	if (winner.executionMode === "Parallel" && parIndependent >= 2) {
+		reasons.push(
+			`${parIndependent} independent steps can be executed concurrently to minimize idle time`
+		);
+	} else if (winner.executionMode === "Sequential") {
+		reasons.push(
+			`strict step-by-step ordering reduces dependency conflicts for this task`
+		);
+	}
+
+	return {
+		winnerMode: winner.executionMode,
+		reason: `${winner.executionMode} Execution is recommended for this task because ${reasons.join(", ")}.`,
+		highlights,
+	};
+};
+
+/**
+ * [FORMULA 12] Domain-wise Evaluation Summary
+ * Groups tasks by Task Domain (e.g., Cooking, Household Activities, Laboratory Work)
+ * and independently calculates AS, CS = SUM(P_i)/SUM(T_i), CR, and CT per domain.
+ */
+export const calculateDomainMetrics = (
+	tasks: TaskEvaluation[]
+): DomainMetricsSummary[] => {
+	const uniqueDomains = Array.from(
+		new Set(tasks.map((r) => getCleanTaskNameAndDomain(r).taskDomain))
+	);
+	return uniqueDomains.map((domain) => {
+		const domainTasks = tasks.filter(
+			(r) =>
+				getCleanTaskNameAndDomain(r).taskDomain.trim().toLowerCase() ===
+				domain.trim().toLowerCase()
+		);
+		return {
+			domain,
+			summary: computeRequestSummary(domainTasks),
+		};
+	});
 };
 
 /**
@@ -730,31 +1313,46 @@ const headerRow = (titles: string[]): string => {
 	return `<Row>${titles.map((t) => xmlCellStr(t, "Header")).join("")}</Row>`;
 };
 
+const makeColumns = (widths: number[]): string =>
+	widths.map((w) => `<Column ss:AutoFitWidth="0" ss:Width="${w}"/>`).join("\n   ");
+
 const EXCEL_STYLES = ` <Styles>
   <Style ss:ID="Default" ss:Name="Normal">
    <Font ss:FontName="Calibri" ss:Size="10"/>
+   <Alignment ss:Vertical="Center" ss:WrapText="1"/>
   </Style>
   <Style ss:ID="Title">
    <Font ss:FontName="Calibri" ss:Size="13" ss:Bold="1" ss:Color="#FFFFFF"/>
    <Interior ss:Color="#0F172A" ss:Pattern="Solid"/>
+   <Alignment ss:Vertical="Center" ss:WrapText="1"/>
   </Style>
   <Style ss:ID="SectionHeader">
    <Font ss:FontName="Calibri" ss:Size="11" ss:Bold="1" ss:Color="#1E3A8A"/>
    <Interior ss:Color="#E0E7FF" ss:Pattern="Solid"/>
+   <Alignment ss:Vertical="Center" ss:WrapText="1"/>
+  </Style>
+  <Style ss:ID="Winner">
+   <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#065F46"/>
+   <Interior ss:Color="#D1FAE5" ss:Pattern="Solid"/>
+   <Alignment ss:Vertical="Center" ss:WrapText="1"/>
   </Style>
   <Style ss:ID="Label">
    <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#1E293B"/>
    <Interior ss:Color="#F1F5F9" ss:Pattern="Solid"/>
+   <Alignment ss:Vertical="Center" ss:WrapText="1"/>
   </Style>
   <Style ss:ID="Header">
    <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#FFFFFF"/>
    <Interior ss:Color="#1E3A8A" ss:Pattern="Solid"/>
+   <Alignment ss:Vertical="Center" ss:WrapText="1"/>
   </Style>
   <Style ss:ID="DateTime">
    <NumberFormat ss:Format="yyyy-mm-dd hh:mm:ss AM/PM"/>
+   <Alignment ss:Vertical="Center"/>
   </Style>
   <Style ss:ID="Num2">
    <NumberFormat ss:Format="0.00"/>
+   <Alignment ss:Vertical="Center"/>
   </Style>
   <Style ss:ID="StatusSuccess">
    <Font ss:Bold="1" ss:Color="#166534"/>
@@ -791,25 +1389,26 @@ const triggerXmlDownload = (xml: string, filename: string): void => {
 export const generateEvaluationWorkbookXml = (
 	records: TaskEvaluation[]
 ): string => {
-	// Sheet 1: Evaluation_Log (16 clean aligned columns — last 3 unnecessary columns removed)
+	// Sheet 1: Evaluation_Log (18 clean aligned columns — separate Action & Object columns)
 	const evalHeaders = [
-		"Request ID", // A (1)
-		"Task ID", // B (2)
-		"Task Name", // C (3) — separate column
-		"Task Domain", // D (4) — separate column
-		"Flow", // E (5)
-		"Action Object", // F (6)
-		"Total Steps (TT)", // G (7)
-		"Subtasks (n - 1)", // H (8)
-		"Max Progress Score (%)", // I (9)
-		"Average Progress Score (AS, %)", // J (10)
-		"Task Start Time (ST)", // K (11)
-		"Task End Time (ET)", // L (12)
-		"Total Execution Time (TE, s)", // M (13) — seconds only
-		"Speed (CS)", // N (14) — numeric value only
-		"Task Status", // O (15)
-		"Task Completion Rate (CR, %)", // P (16)
-		"Average Completion Time (CT, s)", // Q (17)
+		"Request ID", // C1 (A)
+		"Task ID", // C2 (B)
+		"Task Name", // C3 (C) — separate column
+		"Task Domain", // C4 (D) — separate column
+		"Flow", // C5 (E)
+		"Action", // C6 (F) — separate column (never empty)
+		"Object", // C7 (G) — separate column (never empty)
+		"Total Steps (TT)", // C8 (H)
+		"Subtasks (n - 1)", // C9 (I)
+		"Max Progress Score (%)", // C10 (J)
+		"Average Progress Score (AS, %)", // C11 (K)
+		"Task Start Time (ST)", // C12 (L)
+		"Task End Time (ET)", // C13 (M)
+		"Total Execution Time (TE, s)", // C14 (N) — seconds only
+		"Speed (CS)", // C15 (O) — numeric value only
+		"Task Status", // C16 (P)
+		"Task Completion Rate (CR, %)", // C17 (Q)
+		"Average Completion Time (CT, s)", // C18 (R)
 	];
 
 	const evalRows = records.map((r) => {
@@ -841,16 +1440,18 @@ export const generateEvaluationWorkbookXml = (
 				  )
 				: null;
 
-		const derivedActionObj =
-			(r.actionObject || "").trim() ||
+		const { action: taskAction, object: taskObject } = splitActionAndObject(
+			r.actionObject,
+			r.steps.map((s) => s.description).join(" "),
+			taskName,
 			Array.from(
 				new Set(
 					r.steps.flatMap((s) =>
 						Array.isArray(s.objectsInvolved) ? s.objectsInvolved : []
 					)
 				)
-			).join(", ") ||
-			"—";
+			)
+		);
 
 		return `<Row>${[
 			xmlCellStr(r.requestId),
@@ -858,15 +1459,16 @@ export const generateEvaluationWorkbookXml = (
 			xmlCellStr(taskName),
 			xmlCellStr(taskDomain),
 			xmlCellStr(r.flowName),
-			xmlCellStr(derivedActionObj),
+			xmlCellStr(taskAction),
+			xmlCellStr(taskObject),
 			xmlCellNum(r.totalSteps),
-			// H: Subtasks = n - 1
+			// C9: Subtasks = n - 1
 			xmlCellFormula("=IF(RC[-1]>0,RC[-1]-1,0)", subtasks),
-			// I: Max Progress Score (numeric 0-100)
+			// C10: Max Progress Score (numeric 0-100)
 			xmlCellNum(r.mps, "Num2"),
-			// J: AS = AVERAGEIF per Task Domain
+			// C11: AS = AVERAGEIF per Task Domain
 			xmlCellFormula(
-				"=IFERROR(AVERAGEIF(C4,RC4,C9),0)",
+				"=IFERROR(AVERAGEIF(C4,RC4,C10),0)",
 				round2(
 					records
 						.filter(
@@ -879,19 +1481,19 @@ export const generateEvaluationWorkbookXml = (
 				),
 				"Num2"
 			),
-			// K: Start Time (AM/PM, no ms)
+			// C12: Start Time (AM/PM, no ms)
 			xmlCellDateTime(r.taskStartTime),
-			// L: End Time (AM/PM, no ms)
+			// C13: End Time (AM/PM, no ms)
 			xmlCellDateTime(r.taskEndTime),
-			// M: TE in seconds = (ET - ST) * 86400
+			// C14: TE in seconds = (ET - ST) * 86400
 			xmlCellFormula(
 				'=IF(OR(RC[-2]="",RC[-1]=""),"",(RC[-1]-RC[-2])*86400)',
 				teSec,
 				"Num2"
 			),
-			// N: Speed (CS) = MPS / TE(s) — numeric only
+			// C15: Speed (CS) = MPS / TE(s) — numeric only
 			xmlCellFormula('=IFERROR(RC[-5]/RC[-1],"")', r.csPerSec, "Num2"),
-			// O: Task Status
+			// C16: Task Status
 			xmlCellStr(
 				r.status,
 				r.status === "SUCCESS"
@@ -900,15 +1502,15 @@ export const generateEvaluationWorkbookXml = (
 					? "StatusFailed"
 					: "StatusPending"
 			),
-			// P: CR (%)
+			// C17: CR (%)
 			xmlCellFormula(
-				'=IFERROR(COUNTIFS(C1,RC1,C15,"SUCCESS")/COUNTIF(C1,RC1)*100,0)',
+				'=IFERROR(COUNTIFS(C1,RC1,C16,"SUCCESS")/(COUNTIFS(C1,RC1,C16,"SUCCESS")+COUNTIFS(C1,RC1,C16,"FAILED"))*100,0)',
 				summary.completionRate,
 				"Num2"
 			),
-			// Q: CT (s) — Average Completion Time of SUCCESS tasks in THIS Task Domain (Column D / C4)
+			// C18: CT (s) — Average Completion Time of SUCCESS tasks in THIS Task Domain (C4)
 			xmlCellFormula(
-				'=IFERROR(AVERAGEIFS(C13,C4,RC4,C15,"SUCCESS"),"")',
+				'=IFERROR(AVERAGEIFS(C14,C4,RC4,C16,"SUCCESS"),"")',
 				domainCtSec,
 				"Num2"
 			),
@@ -945,6 +1547,7 @@ export const generateEvaluationWorkbookXml = (
 		"Successful Tasks",
 		"Failed Tasks",
 		"Average Progress Score (AS, %)",
+		"Completion Speed (CS = SUM P_i / SUM T_i)",
 		"Task Completion Rate (CR, %)",
 		"Total Execution Time (TET, s)",
 		"Average Completion Time (CT, s)",
@@ -963,30 +1566,37 @@ export const generateEvaluationWorkbookXml = (
 			calculateSubtaskCount(overallSummary.totalTaskCount)
 		),
 		xmlCellFormula(
-			'=COUNTIF(Evaluation_Log!C15,"SUCCESS")',
+			'=COUNTIF(Evaluation_Log!C16,"SUCCESS")',
 			overallSummary.successfulTaskCount
 		),
 		xmlCellFormula(
-			'=COUNTIF(Evaluation_Log!C15,"FAILED")',
+			'=COUNTIF(Evaluation_Log!C16,"FAILED")',
 			overallSummary.failedTaskCount
 		),
 		xmlCellFormula(
-			"=IFERROR(AVERAGE(Evaluation_Log!C9),0)",
+			"=IFERROR(AVERAGE(Evaluation_Log!C10),0)",
 			overallSummary.averageProgressScore,
 			"Num2"
 		),
+		// Fixed: Aggregate CS = SUM(P_i) / SUM(T_i) across all evaluated tasks
 		xmlCellFormula(
-			'=IFERROR(COUNTIF(Evaluation_Log!C15,"SUCCESS")/COUNTIF(Evaluation_Log!C15,"<>IN_PROGRESS")*100,0)',
+			'=IFERROR(SUM(Evaluation_Log!C10)/SUM(Evaluation_Log!C14),"")',
+			overallSummary.completionSpeedPerSec,
+			"Num2"
+		),
+		// Fixed: CR counts ONLY terminal tasks (SUCCESS + FAILED), never blank Excel rows
+		xmlCellFormula(
+			'=IFERROR(COUNTIF(Evaluation_Log!C16,"SUCCESS")/(COUNTIF(Evaluation_Log!C16,"SUCCESS")+COUNTIF(Evaluation_Log!C16,"FAILED"))*100,0)',
 			overallSummary.completionRate,
 			"Num2"
 		),
 		xmlCellFormula(
-			'=IF(OR(RC[-8]="",RC[-7]=""),"",(RC[-7]-RC[-8])*86400)',
+			'=IF(OR(RC[-9]="",RC[-8]=""),"",(RC[-8]-RC[-9])*86400)',
 			overallTetSec,
 			"Num2"
 		),
 		xmlCellFormula(
-			'=IFERROR(AVERAGEIF(Evaluation_Log!C15,"SUCCESS",Evaluation_Log!C13),"")',
+			'=IFERROR(AVERAGEIF(Evaluation_Log!C16,"SUCCESS",Evaluation_Log!C14),"")',
 			overallCtSec,
 			"Num2"
 		),
@@ -1030,30 +1640,37 @@ export const generateEvaluationWorkbookXml = (
 				calculateSubtaskCount(summary.totalTaskCount)
 			),
 			xmlCellFormula(
-				'=COUNTIFS(Evaluation_Log!C4,RC1,Evaluation_Log!C15,"SUCCESS")',
+				'=COUNTIFS(Evaluation_Log!C4,RC1,Evaluation_Log!C16,"SUCCESS")',
 				summary.successfulTaskCount
 			),
 			xmlCellFormula(
-				'=COUNTIFS(Evaluation_Log!C4,RC1,Evaluation_Log!C15,"FAILED")',
+				'=COUNTIFS(Evaluation_Log!C4,RC1,Evaluation_Log!C16,"FAILED")',
 				summary.failedTaskCount
 			),
 			xmlCellFormula(
-				"=IFERROR(AVERAGEIF(Evaluation_Log!C4,RC1,Evaluation_Log!C9),0)",
+				"=IFERROR(AVERAGEIF(Evaluation_Log!C4,RC1,Evaluation_Log!C10),0)",
 				summary.averageProgressScore,
 				"Num2"
 			),
+			// Domain-wise Aggregate CS = SUM(P_i in domain) / SUM(T_i in domain)
 			xmlCellFormula(
-				'=IFERROR(COUNTIFS(Evaluation_Log!C4,RC1,Evaluation_Log!C15,"SUCCESS")/COUNTIFS(Evaluation_Log!C4,RC1,Evaluation_Log!C15,"<>IN_PROGRESS")*100,0)',
+				'=IFERROR(SUMIF(Evaluation_Log!C4,RC1,Evaluation_Log!C10)/SUMIF(Evaluation_Log!C4,RC1,Evaluation_Log!C14),"")',
+				summary.completionSpeedPerSec,
+				"Num2"
+			),
+			// Fixed: Domain-wise CR divides by (SUCCESS + FAILED) only, never blank rows
+			xmlCellFormula(
+				'=IFERROR(COUNTIFS(Evaluation_Log!C4,RC1,Evaluation_Log!C16,"SUCCESS")/(COUNTIFS(Evaluation_Log!C4,RC1,Evaluation_Log!C16,"SUCCESS")+COUNTIFS(Evaluation_Log!C4,RC1,Evaluation_Log!C16,"FAILED"))*100,0)',
 				summary.completionRate,
 				"Num2"
 			),
 			xmlCellFormula(
-				'=IF(OR(RC[-8]="",RC[-7]=""),"",(RC[-7]-RC[-8])*86400)',
+				'=IF(OR(RC[-9]="",RC[-8]=""),"",(RC[-8]-RC[-9])*86400)',
 				tetSec,
 				"Num2"
 			),
 			xmlCellFormula(
-				'=IFERROR(AVERAGEIFS(Evaluation_Log!C13,Evaluation_Log!C4,RC1,Evaluation_Log!C15,"SUCCESS"),"")',
+				'=IFERROR(AVERAGEIFS(Evaluation_Log!C14,Evaluation_Log!C4,RC1,Evaluation_Log!C16,"SUCCESS"),"")',
 				ctSec,
 				"Num2"
 			),
@@ -1092,6 +1709,7 @@ export const generateEvaluationWorkbookXml = (
 			xmlCellNum(summary.successfulTaskCount),
 			xmlCellNum(summary.failedTaskCount),
 			xmlCellNum(summary.averageProgressScore, "Num2"),
+			xmlCellNum(summary.completionSpeedPerSec, "Num2"),
 			xmlCellNum(summary.completionRate, "Num2"),
 			xmlCellNum(tetSec, "Num2"),
 			xmlCellNum(ctSec, "Num2"),
@@ -1130,9 +1748,10 @@ export const generateEvaluationWorkbookXml = (
 			xmlCellNum(summary.successfulTaskCount),
 			xmlCellNum(summary.failedTaskCount),
 			xmlCellNum(summary.averageProgressScore, "Num2"),
-			xmlCellFormula("=IFERROR(RC[-3]/RC[-5]*100,0)", summary.completionRate, "Num2"),
+			xmlCellNum(summary.completionSpeedPerSec, "Num2"),
+			xmlCellFormula("=IFERROR(RC[-4]/RC[-6]*100,0)", summary.completionRate, "Num2"),
 			xmlCellFormula(
-				'=IF(OR(RC[-8]="",RC[-7]=""),"",(RC[-7]-RC[-8])*86400)',
+				'=IF(OR(RC[-9]="",RC[-8]=""),"",(RC[-8]-RC[-9])*86400)',
 				tetSec,
 				"Num2"
 			),
@@ -1140,7 +1759,7 @@ export const generateEvaluationWorkbookXml = (
 		].join("")}</Row>`;
 	});
 
-	// Sheet 3: Step_Log (seconds only, NO ms, NO Timing Source, NO last 3 unnecessary columns)
+	// Sheet 3: Step_Log (separate Action & Object columns, never empty)
 	const stepHeaders = [
 		"Request ID",
 		"Task ID",
@@ -1149,7 +1768,8 @@ export const generateEvaluationWorkbookXml = (
 		"Step #",
 		"Instruction",
 		"Classification / Type",
-		"Action Object",
+		"Action",
+		"Object",
 		"Consistency",
 		"Dependency IDs",
 		"Step Start Time",
@@ -1165,11 +1785,12 @@ export const generateEvaluationWorkbookXml = (
 		r.steps.forEach((s) => {
 			const durSec =
 				typeof s.durationMs === "number" ? round2(s.durationMs / 1000) : null;
-			const stepActionObj =
-				(s.actionObject || "").trim() ||
-				(Array.isArray(s.objectsInvolved) && s.objectsInvolved.length > 0
-					? s.objectsInvolved.join(", ")
-					: r.actionObject || "—");
+			const { action: stepAction, object: stepObject } = splitActionAndObject(
+				s.actionObject,
+				s.description,
+				taskName,
+				s.objectsInvolved
+			);
 			stepRows.push(
 				`<Row>${[
 					xmlCellStr(s.requestId),
@@ -1178,9 +1799,10 @@ export const generateEvaluationWorkbookXml = (
 					xmlCellStr(taskDomain),
 					xmlCellNum(s.stepId),
 					xmlCellStr(s.description),
-					xmlCellStr(s.classification || "—"),
-					xmlCellStr(stepActionObj),
-					xmlCellStr(s.consistency || "—"),
+					xmlCellStr(s.classification || "Simple Instruction"),
+					xmlCellStr(stepAction),
+					xmlCellStr(stepObject),
+					xmlCellStr(s.consistency || "N/A"),
 					xmlCellStr(
 						s.dependencyIds.length > 0 ? s.dependencyIds.join(", ") : "None"
 					),
@@ -1208,17 +1830,21 @@ export const generateEvaluationWorkbookXml = (
 		});
 	});
 
-	// Sheet 4: Definitions
-	const defHeaders = ["Metric / Field", "Formula / Rule", "Unit / Notes"];
+	// Sheet 4: Definitions (Complete Mentor Formula Sheet)
+	const defHeaders = ["Metric / Field", "Formula / Rule", "Direction / Notes"];
 	const definitions: Array<[string, string, string]> = [
-		["Subtasks", "n - 1", "Always Total Tasks/Steps minus 1"],
-		["Max Progress Score (MPS)", "(Completed Steps / Total Steps) * 100", "Percentage (0-100)"],
-		["Average Progress Score (AS)", "SUM(MPS_i) / NT", "Mean progress across tasks"],
-		["Total Execution Time (TE)", "Task End Time - Task Start Time", "Seconds (s)"],
-		["Speed (CS)", "Max Progress Score / TE (s)", "Numeric speed value"],
-		["Task Status", "SUCCESS if all steps pass; else FAILED", "IN_PROGRESS while running"],
-		["Task Completion Rate (CR)", "(Successful Tasks / Total Terminal Tasks) * 100", "Binary success percentage"],
-		["Average Completion Time (CT)", "AVERAGEIFS(TE, Task Domain, Domain, Status, \"SUCCESS\")", "Average per Task Domain (s)"],
+		["Subtasks", "max(0, n - 1)", "Always Total Tasks/Steps minus 1"],
+		["Individual Progress (P_i / MPS)", "(min(completed, n - 1) / n) * 100", "n=5 max 80.0%, n=6 max 83.33%"],
+		["Average Progress Score (AS)", "SUM(P_i) / N", "Higher is better (overall & per domain)"],
+		["Completion Speed (CS, aggregate)", "SUM(P_i) / SUM(T_i)", "Higher is better (total progress / total time)"],
+		["Single-Task Speed (CS)", "P_i / T_i", "Higher is better (N = 1 special case)"],
+		["Task Completion Rate (CR)", "(S / N) * 100 = (SUM(S_i) / N) * 100", "Higher is better (terminal tasks only)"],
+		["Average Completion Time (CT)", "SUM_{i in S}(T_i) / |S|", "Lower is better (successful tasks; N/A if |S| = 0)"],
+		["Binary Status Indicator (S_i)", "1 if all mandatory goals pass, else 0", "Binary (IN_PROGRESS while running)"],
+		["Total Execution Time (TET)", "T_end - T_start", "Lower is better (seconds in UI/Excel)"],
+		["Sequential TET (TET_seq)", "SUM(T(A_i))", "Sum of sequential action durations"],
+		["Parallel TET (TET_par)", "MAX(T(A_i))", "Max duration inside parallel group"],
+		["Sequential-Parallel TET", "SUM(T(S_j)) + SUM(MAX_{i in P_k}(T(A_i)))", "Combined workflow execution time"],
 	];
 	const defRows = definitions.map(
 		([m, f, u]) =>
@@ -1234,12 +1860,14 @@ export const generateEvaluationWorkbookXml = (
 ${EXCEL_STYLES}
  <Worksheet ss:Name="Evaluation_Log">
   <Table>
+   ${makeColumns([175, 195, 250, 125, 105, 155, 185, 95, 100, 120, 125, 145, 145, 115, 90, 95, 115, 115])}
    ${headerRow(evalHeaders)}
    ${evalRows.join("\n   ")}
   </Table>
  </Worksheet>
  <Worksheet ss:Name="Overall_Performance">
   <Table>
+   ${makeColumns([235, 145, 145, 95, 100, 105, 95, 130, 135, 125, 120, 120])}
    ${headerRow(reqHeaders)}
    ${overallRow}
    <Row></Row>
@@ -1255,12 +1883,14 @@ ${EXCEL_STYLES}
  </Worksheet>
  <Worksheet ss:Name="Step_Log">
   <Table>
+   ${makeColumns([175, 195, 240, 125, 60, 290, 155, 145, 170, 95, 95, 145, 145, 105, 95, 95])}
    ${headerRow(stepHeaders)}
    ${stepRows.join("\n   ")}
   </Table>
  </Worksheet>
  <Worksheet ss:Name="Definitions">
   <Table>
+   ${makeColumns([210, 260, 290])}
    ${headerRow(defHeaders)}
    ${defRows.join("\n   ")}
   </Table>
@@ -1279,16 +1909,18 @@ export const generateSingleTaskWorkbookXml = (
 	const { taskName, taskDomain } = getCleanTaskNameAndDomain(record);
 	const subtasks = calculateSubtaskCount(record.totalSteps);
 	const teSec = typeof record.teMs === "number" ? round2(record.teMs / 1000) : null;
-	const actionObj =
-		(record.actionObject || "").trim() ||
+	const { action: taskAction, object: taskObject } = splitActionAndObject(
+		record.actionObject,
+		record.steps.map((s) => s.description).join(" "),
+		taskName,
 		Array.from(
 			new Set(
 				record.steps.flatMap((s) =>
 					Array.isArray(s.objectsInvolved) ? s.objectsInvolved : []
 				)
 			)
-		).join(", ") ||
-		"—";
+		)
+	);
 
 	const kvRow = (label: string, valueCell: string) =>
 		`<Row>${xmlCellStr(label, "Label")}${valueCell}</Row>`;
@@ -1299,7 +1931,8 @@ export const generateSingleTaskWorkbookXml = (
 		kvRow("Task ID", xmlCellStr(record.taskId)),
 		kvRow("Task Name", xmlCellStr(taskName)),
 		kvRow("Task Domain", xmlCellStr(taskDomain)),
-		kvRow("Action Object", xmlCellStr(actionObj)),
+		kvRow("Action", xmlCellStr(taskAction)),
+		kvRow("Object", xmlCellStr(taskObject)),
 		kvRow("Flow", xmlCellStr(record.flowName)),
 		kvRow("Total Steps (TT)", xmlCellNum(record.totalSteps)),
 		kvRow("Subtasks (n - 1)", xmlCellNum(subtasks)),
@@ -1323,12 +1956,13 @@ export const generateSingleTaskWorkbookXml = (
 		`<Row>${xmlCellStr("STEP-BY-STEP EXECUTION & TIMING DETAILS", "SectionHeader")}</Row>`,
 	].join("\n   ");
 
-	// NO Execution Mode, NO Timing Source, NO Step Duration (ms), NO last 3 unnecessary columns
+	// Separate Action & Object columns — NO Execution Mode, NO Timing Source, NO ms
 	const stepHeaders = [
 		"Step #",
 		"Instruction",
 		"Classification / Type",
-		"Action Object",
+		"Action",
+		"Object",
 		"Depends On",
 		"Consistency",
 		"Step Start Time",
@@ -1342,20 +1976,22 @@ export const generateSingleTaskWorkbookXml = (
 		.map((s) => {
 			const durSec =
 				typeof s.durationMs === "number" ? round2(s.durationMs / 1000) : null;
-			const stepActionObj =
-				(s.actionObject || "").trim() ||
-				(Array.isArray(s.objectsInvolved) && s.objectsInvolved.length > 0
-					? s.objectsInvolved.join(", ")
-					: actionObj);
+			const { action: stepAction, object: stepObject } = splitActionAndObject(
+				s.actionObject,
+				s.description,
+				taskName,
+				s.objectsInvolved
+			);
 			return `<Row>${[
 				xmlCellNum(s.stepId),
 				xmlCellStr(s.description),
-				xmlCellStr(s.classification || "—"),
-				xmlCellStr(stepActionObj),
+				xmlCellStr(s.classification || "Simple Instruction"),
+				xmlCellStr(stepAction),
+				xmlCellStr(stepObject),
 				xmlCellStr(
 					s.dependencyIds.length > 0 ? s.dependencyIds.join(", ") : "None"
 				),
-				xmlCellStr(s.consistency || "—"),
+				xmlCellStr(s.consistency || "N/A"),
 				xmlCellDateTime(s.startTime),
 				xmlCellDateTime(s.endTime),
 				xmlCellNum(durSec, "Num2"),
@@ -1384,7 +2020,8 @@ export const generateSingleTaskWorkbookXml = (
 		"Task ID",
 		"Task Name",
 		"Task Domain",
-		"Action Object",
+		"Action",
+		"Object",
 		"Total Steps (TT)",
 		"Subtasks (n - 1)",
 		"Max Progress Score (%)",
@@ -1400,7 +2037,8 @@ export const generateSingleTaskWorkbookXml = (
 		xmlCellStr(record.taskId),
 		xmlCellStr(taskName),
 		xmlCellStr(taskDomain),
-		xmlCellStr(actionObj),
+		xmlCellStr(taskAction),
+		xmlCellStr(taskObject),
 		xmlCellNum(record.totalSteps),
 		xmlCellFormula("=IF(RC[-1]>0,RC[-1]-1,0)", subtasks),
 		xmlCellNum(record.mps, "Num2"),
@@ -1431,6 +2069,7 @@ export const generateSingleTaskWorkbookXml = (
 ${EXCEL_STYLES}
  <Worksheet ss:Name="Task_Report">
   <Table>
+   ${makeColumns([165, 280, 155, 145, 165, 95, 95, 145, 145, 105, 95, 95])}
    ${metaRows}
    ${headerRow(stepHeaders)}
    ${stepDetailRows}
@@ -1438,6 +2077,7 @@ ${EXCEL_STYLES}
  </Worksheet>
  <Worksheet ss:Name="Evaluation_Log">
   <Table>
+   ${makeColumns([175, 195, 250, 125, 155, 185, 95, 100, 120, 145, 145, 115, 90, 95])}
    ${headerRow(evalHeaders)}
    ${evalRow}
   </Table>
@@ -1457,7 +2097,8 @@ export const generateSeqParallelWorkbookXml = (
 		"Execution Mode",
 		"Task Name",
 		"Task Domain",
-		"Action Object",
+		"Action",
+		"Object",
 		"Total Tasks (n)",
 		"Total Subtasks (n - 1)",
 		"Start Time",
@@ -1474,12 +2115,18 @@ export const generateSeqParallelWorkbookXml = (
 			typeof a.totalExecutionTimeMs === "number"
 				? round2(a.totalExecutionTimeMs / 1000)
 				: null;
+		const { action: taskAction, object: taskObject } = splitActionAndObject(
+			a.actionObject,
+			a.steps.map((s) => s.instruction).join(" "),
+			a.taskName
+		);
 		return `<Row>${[
 			xmlCellStr(a.requestId),
 			xmlCellStr(a.executionMode),
 			xmlCellStr(a.taskName),
 			xmlCellStr(a.taskDomain),
-			xmlCellStr(a.actionObject || "—"),
+			xmlCellStr(taskAction),
+			xmlCellStr(taskObject),
 			xmlCellNum(a.totalTasks),
 			xmlCellFormula("=IF(RC[-1]>0,RC[-1]-1,0)", a.totalSubtasks),
 			xmlCellDateTime(a.startTime),
@@ -1511,7 +2158,8 @@ export const generateSeqParallelWorkbookXml = (
 		"Step #",
 		"Instruction",
 		"Classification / Type",
-		"Action Object",
+		"Action",
+		"Object",
 		"Depends On",
 		"Consistency",
 		"Step Status",
@@ -1520,6 +2168,11 @@ export const generateSeqParallelWorkbookXml = (
 	const stepRows: string[] = [];
 	analyses.forEach((a) => {
 		a.steps.forEach((s) => {
+			const { action: stepAction, object: stepObject } = splitActionAndObject(
+				s.actionObject,
+				s.instruction,
+				a.taskName
+			);
 			stepRows.push(
 				`<Row>${[
 					xmlCellStr(a.requestId),
@@ -1528,10 +2181,11 @@ export const generateSeqParallelWorkbookXml = (
 					xmlCellStr(a.taskDomain),
 					xmlCellNum(s.step),
 					xmlCellStr(s.instruction),
-					xmlCellStr(s.classification || "—"),
-					xmlCellStr(s.actionObject || a.actionObject || "—"),
-					xmlCellStr(s.dependsOn || "—"),
-					xmlCellStr(s.consistency || "—"),
+					xmlCellStr(s.classification || "Simple Instruction"),
+					xmlCellStr(stepAction),
+					xmlCellStr(stepObject),
+					xmlCellStr(s.dependsOn || (s.step === 1 ? "None" : String(s.step - 1))),
+					xmlCellStr(s.consistency || (s.step === 1 ? "N/A" : "Yes")),
 					xmlCellStr(
 						s.status,
 						s.status === "SUCCESS"
@@ -1554,12 +2208,24 @@ export const generateSeqParallelWorkbookXml = (
 ${EXCEL_STYLES}
  <Worksheet ss:Name="Final_Analysis">
   <Table>
+   ${makeColumns([160, 100, 260, 130, 170, 190, 95, 110, 150, 150, 120, 90, 120, 100, 320])}
+   <Row>${xmlCellStr("ISAA — SEQUENTIAL & PARALLEL FINAL ANALYSIS", "Title")}${xmlCellStr("", "Title")}${xmlCellStr("", "Title")}${xmlCellStr("", "Title")}</Row>
+   ${
+			(() => {
+				const rec = getBestSeqParallelRecommendation(analyses);
+				if (!rec) return "";
+				return `<Row>${xmlCellStr("RECOMMENDED BEST MODE", "Winner")}${xmlCellStr(rec.winnerMode, "Winner")}${xmlCellStr(rec.reason, "Winner")}</Row><Row></Row>`;
+			})()
+		}
    ${headerRow(summaryHeaders)}
    ${summaryRows.join("\n   ")}
   </Table>
  </Worksheet>
- <Worksheet ss:Name="Step_Breakdown">
+ <Worksheet ss:Name="Dependency_Table">
   <Table>
+   ${makeColumns([160, 100, 240, 130, 60, 300, 155, 150, 170, 95, 95, 95])}
+   <Row>${xmlCellStr("ISAA — DEPENDENCY TABLE (SEQUENTIAL & PARALLEL)", "Title")}</Row>
+   <Row></Row>
    ${headerRow(stepHeaders)}
    ${stepRows.join("\n   ")}
   </Table>
@@ -1588,17 +2254,23 @@ export const generateModelComparisonWorkbookXml = (
 	const { taskName: baseTaskName, taskDomain: baseTaskDomain } = firstEval
 		? getCleanTaskNameAndDomain(firstEval)
 		: { taskName: "—", taskDomain: "—" };
-	const baseActionObject = firstEval
-		? (firstEval.actionObject || "").trim() ||
-		  Array.from(
-				new Set(
-					firstEval.steps.flatMap((s) =>
-						Array.isArray(s.objectsInvolved) ? s.objectsInvolved : []
+	// Pick a non-empty Action / Object reference across ALL compared entries (never "—")
+	const refEvalWithSteps =
+		entries.find((e) => e.evaluation.steps.length > 0)?.evaluation || firstEval;
+	const { action: baseAction, object: baseObject } = refEvalWithSteps
+		? splitActionAndObject(
+				refEvalWithSteps.actionObject,
+				refEvalWithSteps.steps.map((s) => s.description).join(" "),
+				baseTaskName,
+				Array.from(
+					new Set(
+						refEvalWithSteps.steps.flatMap((s) =>
+							Array.isArray(s.objectsInvolved) ? s.objectsInvolved : []
+						)
 					)
 				)
-		  ).join(", ") ||
-		  "—"
-		: "—";
+		  )
+		: { action: "execute", object: "task target" };
 
 	// Compute dynamic comparative observations across all compared models
 	const timedEntries = entries.filter(
@@ -1773,13 +2445,14 @@ export const generateModelComparisonWorkbookXml = (
 		);
 	}
 
-	// Sheet 2: Step_Columns — wide side-by-side comparison with separate columns per model
+	// Sheet 2: Step_Columns — wide side-by-side comparison with separate Action & Object columns per model
 	const wideStepHeaders = [
 		"Step #",
 		...entries.flatMap((e) => [
 			`${e.providerLabel} Instruction`,
 			`${e.providerLabel} Classification`,
-			`${e.providerLabel} Action Object`,
+			`${e.providerLabel} Action`,
+			`${e.providerLabel} Object`,
 			`${e.providerLabel} Consistency`,
 			`${e.providerLabel} Duration (s)`,
 			`${e.providerLabel} Status`,
@@ -1803,22 +2476,25 @@ export const generateModelComparisonWorkbookXml = (
 							xmlCellStr("—"),
 							xmlCellStr("—"),
 							xmlCellStr("—"),
+							xmlCellStr("—"),
 						];
 					}
 					const durSec =
 						typeof s.durationMs === "number"
 							? round2(s.durationMs / 1000)
 							: null;
-					const stepActionObj =
-						(s.actionObject || "").trim() ||
-						(Array.isArray(s.objectsInvolved) && s.objectsInvolved.length > 0
-							? s.objectsInvolved.join(", ")
-							: e.evaluation.actionObject || "—");
+					const { action: stepAction, object: stepObject } = splitActionAndObject(
+						s.actionObject,
+						s.description,
+						baseTaskName,
+						s.objectsInvolved
+					);
 					return [
 						xmlCellStr(s.description),
-						xmlCellStr(s.classification || "—"),
-						xmlCellStr(stepActionObj),
-						xmlCellStr(s.consistency || "—"),
+						xmlCellStr(s.classification || "Simple Instruction"),
+						xmlCellStr(stepAction),
+						xmlCellStr(stepObject),
+						xmlCellStr(s.consistency || "N/A"),
 						durSec !== null ? xmlCellNum(durSec, "Num2") : xmlCellStr("—"),
 						xmlCellStr(s.status, statusStyle(s.status)),
 					];
@@ -1839,7 +2515,8 @@ export const generateModelComparisonWorkbookXml = (
 			return [
 				xmlCellStr(`${e.evaluation.totalSteps} steps (${passed} passed)`, "Label"),
 				xmlCellStr(e.evaluation.model, "Label"),
-				xmlCellStr("Subtasks: " + calculateSubtaskCount(e.evaluation.totalSteps), "Label"),
+				xmlCellStr(baseAction, "Label"),
+				xmlCellStr(baseObject, "Label"),
 				xmlCellStr(`${e.evaluation.mps.toFixed(1)}%`, "Label"),
 				teSec !== null ? xmlCellNum(teSec, "Num2") : xmlCellStr("—", "Label"),
 				xmlCellStr(e.evaluation.status, statusStyle(e.evaluation.status)),
@@ -1847,14 +2524,15 @@ export const generateModelComparisonWorkbookXml = (
 		}),
 	].join("")}</Row>`;
 
-	// Sheet 3: All_Steps_Detail — normalized row-per-step log (for PivotTables/charts)
+	// Sheet 3: All_Steps_Detail — normalized row-per-step log (separate Action & Object columns)
 	const stepHeaders = [
 		"Provider",
 		"Model",
 		"Step #",
 		"Instruction",
 		"Classification / Type",
-		"Action Object",
+		"Action",
+		"Object",
 		"Depends On",
 		"Consistency",
 		"Step Start Time",
@@ -1866,26 +2544,29 @@ export const generateModelComparisonWorkbookXml = (
 
 	const stepRows: string[] = [];
 	entries.forEach(({ providerLabel, evaluation: r }) => {
+		const { taskName: rTaskName } = getCleanTaskNameAndDomain(r);
 		r.steps.forEach((s) => {
 			const durSec =
 				typeof s.durationMs === "number" ? round2(s.durationMs / 1000) : null;
-			const stepActionObj =
-				(s.actionObject || "").trim() ||
-				(Array.isArray(s.objectsInvolved) && s.objectsInvolved.length > 0
-					? s.objectsInvolved.join(", ")
-					: r.actionObject || "—");
+			const { action: stepAction, object: stepObject } = splitActionAndObject(
+				s.actionObject,
+				s.description,
+				rTaskName,
+				s.objectsInvolved
+			);
 			stepRows.push(
 				`<Row>${[
 					xmlCellStr(providerLabel),
 					xmlCellStr(r.model),
 					xmlCellNum(s.stepId),
 					xmlCellStr(s.description),
-					xmlCellStr(s.classification || "—"),
-					xmlCellStr(stepActionObj),
+					xmlCellStr(s.classification || "Simple Instruction"),
+					xmlCellStr(stepAction),
+					xmlCellStr(stepObject),
 					xmlCellStr(
 						s.dependencyIds.length > 0 ? s.dependencyIds.join(", ") : "None"
 					),
-					xmlCellStr(s.consistency || "—"),
+					xmlCellStr(s.consistency || "N/A"),
 					xmlCellDateTime(s.startTime),
 					xmlCellDateTime(s.endTime),
 					xmlCellNum(durSec, "Num2"),
@@ -1896,14 +2577,15 @@ export const generateModelComparisonWorkbookXml = (
 		});
 	});
 
-	// Sheet 4: Per_Model_Summary — formula-driven tabular summary
+	// Sheet 4: Per_Model_Summary — formula-driven tabular summary (separate Action & Object columns)
 	const summaryHeaders = [
 		"Provider",
 		"Model",
 		"Request ID",
 		"Task Name",
 		"Task Domain",
-		"Action Object",
+		"Action",
+		"Object",
 		"Total Steps (TT)",
 		"Subtasks (n - 1)",
 		"Max Progress Score (%)",
@@ -1918,16 +2600,22 @@ export const generateModelComparisonWorkbookXml = (
 		const { taskName, taskDomain } = getCleanTaskNameAndDomain(r);
 		const subtasks = calculateSubtaskCount(r.totalSteps);
 		const teSec = typeof r.teMs === "number" ? round2(r.teMs / 1000) : null;
-		const actionObj =
-			(r.actionObject || "").trim() ||
+		const { action: modelAction, object: modelObject } = splitActionAndObject(
+			r.actionObject && r.actionObject !== "—"
+				? r.actionObject
+				: refEvalWithSteps?.actionObject,
+			r.steps.length > 0
+				? r.steps.map((s) => s.description).join(" ")
+				: refEvalWithSteps?.steps.map((s) => s.description).join(" "),
+			taskName,
 			Array.from(
 				new Set(
-					r.steps.flatMap((s) =>
-						Array.isArray(s.objectsInvolved) ? s.objectsInvolved : []
+					(r.steps.length > 0 ? r.steps : refEvalWithSteps?.steps || []).flatMap(
+						(s) => (Array.isArray(s.objectsInvolved) ? s.objectsInvolved : [])
 					)
 				)
-			).join(", ") ||
-			"—";
+			)
+		);
 
 		return `<Row>${[
 			xmlCellStr(providerLabel, "Label"),
@@ -1935,7 +2623,8 @@ export const generateModelComparisonWorkbookXml = (
 			xmlCellStr(r.requestId),
 			xmlCellStr(taskName),
 			xmlCellStr(taskDomain),
-			xmlCellStr(actionObj),
+			xmlCellStr(modelAction),
+			xmlCellStr(modelObject),
 			xmlCellNum(r.totalSteps),
 			xmlCellFormula("=IF(RC[-1]>0,RC[-1]-1,0)", subtasks),
 			xmlCellNum(r.mps, "Num2"),
@@ -1951,13 +2640,19 @@ export const generateModelComparisonWorkbookXml = (
 		].join("")}</Row>`;
 	});
 
-	const defHeaders = ["Metric / Rule", "Formula", "Unit / Notes"];
+	const defHeaders = ["Metric / Rule", "Formula", "Direction / Notes"];
+	const bestModel = getBestModelRecommendation(entries);
+
 	const defRows = [
-		["Subtasks", "n - 1", "Total Steps minus 1"],
-		["Max Progress Score", "(Completed Steps / Total Steps) * 100", "Percentage (0-100)"],
-		["Total Execution Time (TE)", "End Time - Start Time", "Seconds (s)"],
-		["Speed (CS)", "Max Progress Score / TE (s)", "Numeric speed value"],
-		["Task Status", "SUCCESS if all steps pass; else FAILED", "Binary status rule"],
+		["Subtasks", "max(0, n - 1)", "Total Steps minus 1"],
+		["Individual Progress (P_i / MPS)", "(min(completed, n - 1) / n) * 100", "n=5 max 80.0%, n=6 max 83.33%"],
+		["Average Progress Score (AS)", "SUM(P_i) / N", "Higher is better"],
+		["Completion Speed (CS, aggregate)", "SUM(P_i) / SUM(T_i)", "Higher is better (single task: P_i / T_i)"],
+		["Total Execution Time (TET)", "T_end - T_start", "Lower is better (seconds)"],
+		["Task Completion Rate (CR)", "(S / N) * 100", "Higher is better (binary S_i in {0, 1})"],
+		["Average Completion Time (CT)", "SUM_{i in S}(T_i) / |S|", "Lower is better (N/A if |S| = 0)"],
+		["Sequential / Parallel TET", "SUM(T(A_i)) / MAX(T(A_i))", "Combined: SUM(seq) + SUM(MAX(par_k))"],
+		["Task Status", "SUCCESS if S_i = 1; FAILED if S_i = 0", "Binary goal verification"],
 	].map(
 		([m, f, n]) =>
 			`<Row>${[xmlCellStr(m), xmlCellStr(f), xmlCellStr(n)].join("")}</Row>`
@@ -1972,12 +2667,14 @@ export const generateModelComparisonWorkbookXml = (
 ${EXCEL_STYLES}
  <Worksheet ss:Name="Model_Comparison">
   <Table>
+   ${makeColumns([185, ...entries.map(() => 185), 320])}
    <Row>${xmlCellStr("ISAA — MULTI-MODEL PERFORMANCE COMPARISON", "Title")}${entries
 		.map(() => xmlCellStr("", "Title"))
 		.join("")}${xmlCellStr("", "Title")}</Row>
    <Row>${xmlCellStr("Task Name", "Label")}${xmlCellStr(baseTaskName)}</Row>
    <Row>${xmlCellStr("Task Domain", "Label")}${xmlCellStr(baseTaskDomain)}</Row>
-   <Row>${xmlCellStr("Action Object", "Label")}${xmlCellStr(baseActionObject)}</Row>
+   <Row>${xmlCellStr("Action", "Label")}${xmlCellStr(baseAction)}</Row>
+   <Row>${xmlCellStr("Object", "Label")}${xmlCellStr(baseObject)}</Row>
    <Row>${xmlCellStr("Models Compared", "Label")}${xmlCellStr(
 		entries.map((e) => `${e.providerLabel} (${e.evaluation.model})`).join(" vs ")
 	)}</Row>
@@ -1985,6 +2682,11 @@ ${EXCEL_STYLES}
    <Row>${xmlCellStr("PERFORMANCE COMPARISON MATRIX", "SectionHeader")}</Row>
    ${headerRow(matrixHeaders)}
    ${matrixRows.join("\n   ")}
+   ${
+			bestModel
+				? `<Row></Row><Row>${xmlCellStr("BEST MODEL RECOMMENDATION", "Winner")}${xmlCellStr(`${bestModel.winnerLabel} (${bestModel.winnerModel})`, "Winner")}${xmlCellStr(bestModel.reason, "Winner")}</Row>`
+				: ""
+		}
    <Row></Row>
    <Row>${xmlCellStr("STEP-BY-STEP SIDE-BY-SIDE COMPARISON", "SectionHeader")}</Row>
    ${headerRow(sideBySideCompactHeaders)}
@@ -1993,6 +2695,7 @@ ${EXCEL_STYLES}
  </Worksheet>
  <Worksheet ss:Name="Step_Columns">
   <Table>
+   ${makeColumns([65, ...entries.flatMap(() => [240, 150, 140, 160, 90, 95, 95])])}
    <Row>${xmlCellStr("ALL STEPS SIDE-BY-SIDE (SEPARATE COLUMNS PER MODEL)", "Title")}</Row>
    <Row></Row>
    ${headerRow(wideStepHeaders)}
@@ -2003,18 +2706,21 @@ ${EXCEL_STYLES}
  </Worksheet>
  <Worksheet ss:Name="All_Steps_Detail">
   <Table>
+   ${makeColumns([110, 185, 65, 290, 155, 145, 165, 95, 95, 145, 145, 105, 95, 95])}
    ${headerRow(stepHeaders)}
    ${stepRows.join("\n   ")}
   </Table>
  </Worksheet>
  <Worksheet ss:Name="Per_Model_Summary">
   <Table>
+   ${makeColumns([110, 185, 175, 250, 130, 160, 185, 100, 105, 125, 145, 145, 120, 95, 95])}
    ${headerRow(summaryHeaders)}
    ${summaryRows.join("\n   ")}
   </Table>
  </Worksheet>
  <Worksheet ss:Name="Definitions">
   <Table>
+   ${makeColumns([210, 260, 280])}
    ${headerRow(defHeaders)}
    ${defRows.join("\n   ")}
   </Table>

@@ -10,6 +10,9 @@ import {
 	Tag,
 	Target,
 	Layers,
+	Trophy,
+	Zap,
+	Sparkles,
 } from "lucide-react";
 import {
 	SeqParallelAnalysisRecord,
@@ -17,8 +20,10 @@ import {
 	formatDuration,
 	formatCS,
 	downloadSeqParallelWorkbook,
+	getBestSeqParallelRecommendation,
+	splitActionAndObject,
 } from "../utils/evaluation";
-import { getCategoryBadgeStyle, splitActionObject } from "./EvaluationSummary";
+import { getCategoryBadgeStyle } from "./EvaluationSummary";
 
 interface SeqParallelFinalAnalysisProps {
 	records: SeqParallelAnalysisRecord[];
@@ -72,6 +77,8 @@ export const SeqParallelFinalAnalysis: React.FC<
 				? `Sequential +${(seqRec.speed - parRec.speed).toFixed(2)}`
 				: "Equal speed"
 			: "—";
+
+	const bestMode = getBestSeqParallelRecommendation(records);
 
 	return (
 		<section className="bg-white/95 backdrop-blur-sm rounded-2xl border border-slate-200 shadow-lg shadow-slate-200/60 overflow-hidden">
@@ -227,7 +234,19 @@ export const SeqParallelFinalAnalysis: React.FC<
 						? "bg-gradient-to-r from-rose-500 to-red-600 text-white border-rose-600"
 						: "bg-blue-600 text-white border-blue-700";
 
-					const { objects } = splitActionObject(rec.actionObject);
+					const { action: rawActions, object: rawObjects } = splitActionAndObject(
+						rec.actionObject,
+						rec.steps.map((s) => s.instruction).join(" "),
+						rec.taskName
+					);
+					const actions = rawActions
+						.split(/,\s*/)
+						.map((a) => a.trim())
+						.filter(Boolean);
+					const objects = rawObjects
+						.split(/,\s*/)
+						.map((o) => o.trim())
+						.filter(Boolean);
 
 					return (
 						<div
@@ -279,8 +298,8 @@ export const SeqParallelFinalAnalysis: React.FC<
 
 							{/* Body */}
 							<div className="p-5 space-y-4">
-								{/* Task Name & Domain + Action Object Chips */}
-								<div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+								{/* Task Name & Domain + Separate Actions & Objects Chips */}
+								<div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
 									<div className="bg-slate-50 rounded-xl px-4 py-3 border border-slate-200 space-y-1">
 										<div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
 											Task Name &amp; Domain
@@ -293,24 +312,37 @@ export const SeqParallelFinalAnalysis: React.FC<
 										</div>
 									</div>
 
-									<div className="bg-emerald-50/40 rounded-xl px-4 py-3 border border-emerald-100">
-										<div className="text-[11px] font-bold uppercase tracking-wide text-emerald-800 flex items-center gap-1 mb-1.5">
-											<Target className="w-3.5 h-3.5 text-emerald-600" />
-											Action Object ({objects.length})
+									<div className="bg-blue-50/50 rounded-xl px-4 py-3 border border-blue-200/80">
+										<div className="text-[11px] font-bold uppercase tracking-wide text-blue-800 flex items-center gap-1 mb-1.5">
+											<Zap className="w-3.5 h-3.5 text-blue-600" />
+											Actions ({actions.length})
 										</div>
 										<div className="flex flex-wrap gap-1.5">
-											{objects.length > 0 ? (
-												objects.map((obj, idx) => (
-													<span
-														key={idx}
-														className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-white text-emerald-700 border border-emerald-200 shadow-xs"
-													>
-														{obj}
-													</span>
-												))
-											) : (
-												<span className="text-xs text-slate-400 italic">—</span>
-											)}
+											{actions.map((act, idx) => (
+												<span
+													key={idx}
+													className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-white text-blue-700 border border-blue-200 shadow-xs"
+												>
+													{act}
+												</span>
+											))}
+										</div>
+									</div>
+
+									<div className="bg-emerald-50/50 rounded-xl px-4 py-3 border border-emerald-200/80">
+										<div className="text-[11px] font-bold uppercase tracking-wide text-emerald-800 flex items-center gap-1 mb-1.5">
+											<Target className="w-3.5 h-3.5 text-emerald-600" />
+											Objects ({objects.length})
+										</div>
+										<div className="flex flex-wrap gap-1.5">
+											{objects.map((obj, idx) => (
+												<span
+													key={idx}
+													className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-white text-emerald-700 border border-emerald-200 shadow-xs"
+												>
+													{obj}
+												</span>
+											))}
 										</div>
 									</div>
 								</div>
@@ -396,6 +428,48 @@ export const SeqParallelFinalAnalysis: React.FC<
 						</div>
 					);
 				})}
+				{/* Attractive Best Execution Mode Suggestion — ALWAYS AT THE VERY BOTTOM */}
+				{bestMode && (
+					<div
+						className={`rounded-2xl p-5 sm:p-6 shadow-md text-white relative overflow-hidden ${
+							bestMode.winnerMode === "Parallel"
+								? "bg-gradient-to-r from-indigo-700 via-purple-700 to-fuchsia-600"
+								: "bg-gradient-to-r from-blue-700 via-sky-700 to-teal-600"
+						}`}
+					>
+						<div className="flex flex-col md:flex-row md:items-center justify-between gap-4 relative z-10">
+							<div className="flex items-start gap-3.5">
+								<div className="w-12 h-12 rounded-2xl bg-white/20 border border-white/30 backdrop-blur flex items-center justify-center flex-shrink-0 shadow-sm">
+									<Trophy className="w-6 h-6 text-amber-200" />
+								</div>
+								<div className="space-y-1.5 min-w-0">
+									<div className="flex flex-wrap items-center gap-2">
+										<span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-amber-200">
+											<Sparkles className="w-3.5 h-3.5" />
+											Best Suggestion for This Task
+										</span>
+										<span className="px-3 py-0.5 rounded-full text-xs font-extrabold bg-white text-slate-900 shadow-sm">
+											{bestMode.winnerMode} Mode
+										</span>
+									</div>
+									<p className="text-sm sm:text-base text-white/95 leading-relaxed font-medium">
+										{bestMode.reason}
+									</p>
+								</div>
+							</div>
+							<div className="flex flex-wrap gap-2 flex-shrink-0">
+								{bestMode.highlights.map((chip, idx) => (
+									<span
+										key={idx}
+										className="px-3 py-1 rounded-xl text-xs font-bold bg-white/15 border border-white/25 text-white backdrop-blur whitespace-nowrap"
+									>
+										{chip}
+									</span>
+								))}
+							</div>
+						</div>
+					</div>
+				)}
 			</div>
 		</section>
 	);

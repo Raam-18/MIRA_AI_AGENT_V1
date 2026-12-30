@@ -27,6 +27,8 @@ import {
 	downloadEvaluationWorkbook,
 	toIsoUtc,
 	calculateTE,
+	ISAA_INSTRUCTION_TYPES,
+	normalizeInstructionType,
 } from "../utils/evaluation";
 
 export interface ParsedStepItem {
@@ -312,13 +314,13 @@ export const ModelRunColumn: React.FC<ModelRunColumnProps> = ({
 		return (
 			<div
 				key={stepNum}
-				className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs hover:shadow-md transition-shadow flex flex-col justify-between gap-3"
+				className="bg-white rounded-xl border border-slate-200 p-3 shadow-xs hover:shadow-md transition-shadow flex flex-col justify-between gap-2 h-full"
 			>
-				<div className="space-y-3">
-					<div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
-						<div className="flex items-start gap-2.5 min-w-0">
+				<div className="space-y-2">
+					<div className="flex items-start justify-between gap-1.5 pb-2 border-b border-slate-100">
+						<div className="flex items-start gap-2 min-w-0">
 							<div
-								className={`w-7 h-7 text-white rounded-full flex items-center justify-center text-xs font-bold flex-shrink-0 mt-0.5 ${
+								className={`w-6 h-6 text-white rounded-full flex items-center justify-center text-[11px] font-bold flex-shrink-0 mt-0.5 ${
 									status === "IN_PROGRESS"
 										? "bg-blue-500"
 										: status === "SUCCESS"
@@ -328,7 +330,7 @@ export const ModelRunColumn: React.FC<ModelRunColumnProps> = ({
 							>
 								{stepNum}
 							</div>
-							<h6 className="font-semibold text-slate-900 text-sm leading-snug break-words">
+							<h6 className="font-semibold text-slate-900 text-xs leading-snug break-words">
 								{step.description}
 							</h6>
 						</div>
@@ -336,7 +338,7 @@ export const ModelRunColumn: React.FC<ModelRunColumnProps> = ({
 							type="button"
 							onClick={() => onToggleStep(stepNum)}
 							title="Click to toggle Completed / Pending / Failed"
-							className={`flex-shrink-0 p-1.5 rounded-full transition-colors ${
+							className={`flex-shrink-0 p-1 rounded-full transition-colors ${
 								status === "IN_PROGRESS"
 									? "bg-blue-100 text-blue-700 hover:bg-blue-200"
 									: status === "SUCCESS"
@@ -345,21 +347,21 @@ export const ModelRunColumn: React.FC<ModelRunColumnProps> = ({
 							}`}
 						>
 							{status === "IN_PROGRESS" ? (
-								<Clock className="w-3.5 h-3.5" />
+								<Clock className="w-3 h-3" />
 							) : status === "SUCCESS" ? (
-								<Check className="w-3.5 h-3.5" />
+								<Check className="w-3 h-3" />
 							) : (
-								<XCircle className="w-3.5 h-3.5" />
+								<XCircle className="w-3 h-3" />
 							)}
 						</button>
 					</div>
 
-					<div className="space-y-2 text-xs">
-						<div className="bg-slate-50 border border-slate-200/80 rounded-lg p-2">
-							<span className="font-semibold text-slate-600 block text-[10px] uppercase tracking-wider mb-0.5">
+					<div className="space-y-1.5 text-[11px]">
+						<div className="bg-slate-50 border border-slate-200/80 rounded-lg p-1.5">
+							<span className="font-semibold text-slate-500 block text-[9px] uppercase tracking-wider mb-0.5">
 								Required State
 							</span>
-							<p className="text-slate-700 leading-relaxed break-words">
+							<p className="text-slate-700 leading-snug break-words">
 								{step.requiredState || "N/A"}
 							</p>
 						</div>
@@ -384,41 +386,44 @@ export const ModelRunColumn: React.FC<ModelRunColumnProps> = ({
 
 					<div className="flex flex-wrap items-center justify-between gap-2">
 						{isEditing ? (
-							<div className="flex items-center gap-1.5 w-full">
-								<input
-									type="text"
-									value={editingText}
-									onChange={(e) => setEditingText(e.target.value)}
-									onKeyDown={(e) => {
-										if (e.key === "Enter" && editingText.trim()) {
-											onEditStepType(stepNum, editingText.trim());
-											setEditingStep(null);
-										} else if (e.key === "Escape") {
-											setEditingStep(null);
-										}
-									}}
-									className="text-xs bg-white border border-blue-500 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-blue-500 flex-1 min-w-0"
-									autoFocus
-								/>
-								<button
-									type="button"
-									onClick={() => {
-										if (editingText.trim()) {
-											onEditStepType(stepNum, editingText.trim());
-										}
-										setEditingStep(null);
-									}}
-									className="p-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200"
-								>
-									<Check className="w-3.5 h-3.5" />
-								</button>
-								<button
-									type="button"
-									onClick={() => setEditingStep(null)}
-									className="p-1 rounded bg-rose-50 text-rose-700 border border-rose-200"
-								>
-									<X className="w-3.5 h-3.5" />
-								</button>
+							<div className="w-full space-y-1.5 bg-slate-50 p-2 rounded-xl border border-blue-200">
+								<div className="flex items-center justify-between">
+									<span className="text-[10px] font-bold uppercase tracking-wider text-blue-700">
+										Select Type
+									</span>
+									<button
+										type="button"
+										onClick={() => setEditingStep(null)}
+										title="Close"
+										className="p-0.5 rounded bg-white text-slate-500 hover:text-rose-600 border border-slate-200"
+									>
+										<X className="w-3 h-3" />
+									</button>
+								</div>
+								<div className="flex flex-wrap gap-1">
+									{ISAA_INSTRUCTION_TYPES.map((t) => {
+										const isSelected = normalizeInstructionType(editingText) === t;
+										return (
+											<button
+												key={t}
+												type="button"
+												onClick={() => {
+													setEditingText(t);
+													onEditStepType(stepNum, t);
+													setEditingStep(null);
+												}}
+												className={`px-2 py-1 rounded-full text-[10px] font-semibold border transition-all inline-flex items-center gap-1 cursor-pointer ${
+													isSelected
+														? "bg-blue-600 text-white border-blue-600 shadow-xs"
+														: "bg-white hover:bg-blue-50 text-slate-700 border-slate-200"
+												}`}
+											>
+												{isSelected && <Check className="w-2.5 h-2.5" />}
+												{t}
+											</button>
+										);
+									})}
+								</div>
 							</div>
 						) : (
 							<span
@@ -431,9 +436,9 @@ export const ModelRunColumn: React.FC<ModelRunColumnProps> = ({
 									type="button"
 									onClick={() => {
 										setEditingStep(stepNum);
-										setEditingText(currentType);
+										setEditingText(normalizeInstructionType(currentType));
 									}}
-									title="Edit instruction type"
+									title="Select instruction type"
 									className="p-0.5 rounded hover:bg-black/10 opacity-75 hover:opacity-100"
 								>
 									<Pencil className="w-2.5 h-2.5" />
@@ -509,26 +514,29 @@ export const ModelRunColumn: React.FC<ModelRunColumnProps> = ({
 			? parseFinalPlanLines(planSection.split("\n").slice(1).filter((l) => l.trim()))
 			: [];
 
-		const cardGridClass = isSideBySide
-			? "grid grid-cols-1 gap-3.5"
-			: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4";
-
 		return (
-			<div className="space-y-6">
-				{/* Stepwise Instructions */}
+			<div className="space-y-4">
+				{/* Stepwise Instructions — Single Horizontal Scroll Row */}
 				{parsedSteps.length > 0 && (
-					<div className="space-y-3">
+					<div className="space-y-2.5">
 						<div className="flex flex-wrap items-center justify-between gap-2">
 							<h5 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
 								<BookOpen className="w-4 h-4 text-blue-600" />
 								Stepwise Instructions ({parsedSteps.length})
 							</h5>
 							<span className="text-[11px] text-slate-500">
-								Tip: Click the check icon on any step to mark complete/flaw
+								Scroll sideways to view all steps → Click check icon to toggle status
 							</span>
 						</div>
-						<div className={cardGridClass}>
-							{parsedSteps.map((s) => renderStepCard(s))}
+						<div className="flex flex-nowrap overflow-x-auto gap-3 pb-3 items-stretch">
+							{parsedSteps.map((s) => (
+								<div
+									key={s.number}
+									className="w-[260px] sm:w-[280px] flex-shrink-0 flex flex-col"
+								>
+									{renderStepCard(s)}
+								</div>
+							))}
 						</div>
 					</div>
 				)}

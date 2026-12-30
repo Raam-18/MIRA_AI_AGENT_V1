@@ -8,10 +8,6 @@ import {
 	Settings,
 	Clock,
 	GitCompareArrows,
-	ChevronLeft,
-	ChevronRight,
-	ChevronsLeft,
-	ChevronsRight,
 } from "lucide-react";
 import { SearchResult } from "../types";
 import {
@@ -33,7 +29,6 @@ import {
 	createRequestId,
 	isConsistencyFlawed,
 	formatActionObject,
-	formatDuration,
 	parseDependencyIds,
 	parseStepNumber,
 	hasDependencyOrderViolation,
@@ -104,6 +99,15 @@ export interface ModelDurationEntry {
 	status: "LOADING" | "SUCCESS" | "FAILED" | "PENDING";
 }
 
+export interface ModelDurationEstimateItem {
+	providerId: ProviderId;
+	label: string;
+	model: string;
+	estimate: string;
+	status: "loading" | "success" | "error";
+	error?: string;
+}
+
 interface TaskDetailsProps {
 	result: SearchResult | null;
 	hasSearched: boolean;
@@ -113,17 +117,17 @@ interface TaskDetailsProps {
 	durationError: string | null;
 	generateDuration: () => void;
 	modelDurations?: ModelDurationEntry[];
+	durationEstimates?: ModelDurationEstimateItem[];
 }
 
 export const TaskDetails: React.FC<TaskDetailsProps> = ({
 	result,
 	hasSearched,
 	duration,
-	durationProvider,
 	isGeneratingDuration,
 	durationError,
 	generateDuration,
-	modelDurations = [],
+	durationEstimates = [],
 }) => {
 	if (!hasSearched || !result) return null;
 	const { item } = result;
@@ -135,12 +139,6 @@ export const TaskDetails: React.FC<TaskDetailsProps> = ({
 		? item.Objects.split(/,\s*|\n/).map((o) => o.trim()).filter(Boolean)
 		: [];
 
-	const completedTimes = modelDurations
-		.filter((m) => m.status === "SUCCESS" && typeof m.teMs === "number")
-		.map((m) => m.teMs as number);
-	const fastestMs =
-		completedTimes.length >= 2 ? Math.min(...completedTimes) : null;
-
 	return (
 		<div className="bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden w-full">
 			<div className="bg-gradient-to-r from-blue-700 via-sky-700 to-teal-600 px-5 py-3.5">
@@ -148,145 +146,109 @@ export const TaskDetails: React.FC<TaskDetailsProps> = ({
 			</div>
 
 			<div className="divide-y divide-gray-100">
-				{/* Duration Box — Live Per-Model Execution Time + Task Estimate */}
-				<div className="p-4 hover:bg-gray-50/70 transition-colors space-y-3">
-					<div className="flex items-center justify-between gap-2">
-						<div className="flex items-center gap-2">
+				{/* Duration Box — Real-World Task Duration Estimate From EACH Selected Model */}
+				<div className="p-4 hover:bg-gray-50/70 transition-colors">
+					<div className="flex items-center justify-between gap-2 mb-2.5">
+						<div className="flex items-center gap-2.5">
 							<div className="p-1.5 bg-blue-100 rounded-lg text-blue-600 flex-shrink-0">
 								<Clock className="w-4 h-4" />
 							</div>
-							<div>
-								<h4 className="font-semibold text-gray-900 text-sm leading-tight">
-									Duration by Model
-								</h4>
-								<p className="text-[10px] text-slate-500">
-									AI response generation time (TE)
-								</p>
-							</div>
+							<h4 className="font-semibold text-gray-900 text-sm">
+								Duration
+							</h4>
 						</div>
 						{!isGeneratingDuration && (
 							<button
 								onClick={generateDuration}
 								className="text-xs text-blue-600 hover:text-blue-700 font-medium transition-colors flex items-center gap-1"
 							>
-								<Settings className="w-3 h-3" />
-								{duration ? "Regenerate" : "Estimate"}
+								<Settings className="w-3.5 h-3.5" />
+								Regenerate
 							</button>
 						)}
 					</div>
 
-					{/* Per-Model Actual Execution Times (seconds only) */}
-					{modelDurations.length > 0 && (
-						<div className="space-y-1.5">
-							{modelDurations.map((entry) => {
-								const isFastest =
-									fastestMs !== null &&
-									entry.status === "SUCCESS" &&
-									entry.teMs === fastestMs;
-								const meta = PROVIDER_META[entry.providerId];
+					{durationEstimates.length > 0 ? (
+						<div className="space-y-2">
+							{durationEstimates.map((item) => {
+								const meta = PROVIDER_META[item.providerId];
 								return (
 									<div
-										key={entry.providerId}
-										className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs ${
-											isFastest
-												? "bg-emerald-50 border-emerald-200"
-												: "bg-slate-50 border-slate-200"
-										}`}
+										key={item.providerId}
+										className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200"
 									>
 										<div className="min-w-0 flex items-center gap-2">
 											<span
-												className={`w-2 h-2 rounded-full flex-shrink-0 ${meta.dotClass}`}
+												className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${meta.dotClass}`}
 											/>
-											<div className="min-w-0">
-												<div className="font-semibold text-slate-900 flex items-center gap-1.5 flex-wrap">
-													<span>{entry.label}</span>
-													{isFastest && (
-														<span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-600 text-white">
-															Fastest
-														</span>
-													)}
-												</div>
-												<div className="text-[10px] font-mono text-slate-500 truncate">
-													{entry.modelName}
-												</div>
-											</div>
+											<span className="text-xs font-semibold text-slate-700 truncate">
+												{item.label}
+											</span>
 										</div>
 
 										<div className="flex-shrink-0 text-right">
-											{entry.status === "LOADING" ? (
-												<span className="inline-flex items-center gap-1 text-blue-600 font-medium">
+											{item.status === "loading" ? (
+												<span className="inline-flex items-center gap-1 text-xs text-blue-600 font-medium">
 													<Loader2 className="w-3 h-3 animate-spin" />
-													Running...
+													Estimating...
 												</span>
-											) : entry.status === "SUCCESS" ? (
-												<span className="font-mono font-bold text-violet-800 whitespace-nowrap">
-													{formatDuration(entry.teMs)}
-												</span>
-											) : entry.status === "FAILED" ? (
-												<span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-700">
-													Failed
+											) : item.status === "success" ? (
+												<span className="text-sm font-bold text-slate-900 whitespace-nowrap">
+													{item.estimate}
 												</span>
 											) : (
-												<span className="text-slate-400">Waiting...</span>
+												<span
+													title={item.error || "Failed to estimate"}
+													className="text-[11px] font-medium text-rose-600 whitespace-nowrap"
+												>
+													{item.error?.includes("429")
+														? "Quota limit"
+														: "Unavailable"}
+												</span>
 											)}
 										</div>
 									</div>
 								);
 							})}
 						</div>
-					)}
-
-					{/* Task Complexity Real-World Estimate */}
-					<div className="pt-2 border-t border-slate-100">
-						<div className="flex items-center justify-between gap-2 mb-1">
-							<span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-								Estimated Work Duration
-							</span>
-							{duration && durationProvider && (
-								<span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
-									by {durationProvider}
-								</span>
-							)}
-						</div>
-						<p className="text-[10px] text-slate-400 mb-1">
-							Real-world time estimate to complete this task
-						</p>
-						{isGeneratingDuration && (
-							<div className="flex items-center gap-2 text-blue-600 text-xs py-0.5">
-								<Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0" />
-								<span className="font-medium">Estimating work time...</span>
-							</div>
-						)}
-
-						{durationError && (
-							<div className="bg-red-50 border border-red-200 rounded-lg p-2 text-xs text-red-700 flex items-start gap-2">
-								<AlertCircle className="w-3.5 h-3.5 text-red-600 flex-shrink-0 mt-0.5" />
-								<div className="flex-1 min-w-0">
-									<p className="font-medium">Failed to estimate</p>
-									<p className="text-[10px] text-red-600 break-words mt-0.5">
-										{durationError}
-									</p>
-									<button
-										onClick={generateDuration}
-										className="mt-1 text-[11px] bg-red-100 hover:bg-red-200 text-red-700 px-2 py-0.5 rounded transition-colors"
-									>
-										Try Again
-									</button>
+					) : (
+						<>
+							{isGeneratingDuration && (
+								<div className="flex items-center gap-2 text-blue-600 text-sm py-0.5">
+									<Loader2 className="w-4 h-4 animate-spin flex-shrink-0" />
+									<span className="font-medium">Estimating duration...</span>
 								</div>
-							</div>
-						)}
+							)}
 
-						{duration && !isGeneratingDuration && !durationError && (
-							<div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 font-bold text-sm leading-tight break-words">
-								<Clock className="w-3.5 h-3.5 text-indigo-600 flex-shrink-0" />
-								<span>{duration}</span>
-							</div>
-						)}
+							{durationError && (
+								<div className="bg-red-50 border border-red-200 rounded-lg p-2.5 text-xs text-red-700 flex items-start gap-2">
+									<AlertCircle className="w-4 h-4 text-red-600 flex-shrink-0 mt-0.5" />
+									<div className="flex-1 min-w-0">
+										<p className="font-medium">Failed to estimate duration</p>
+										<p className="text-[11px] text-red-600 break-words mt-0.5">
+											{durationError}
+										</p>
+										<button
+											onClick={generateDuration}
+											className="mt-1.5 text-[11px] bg-red-100 hover:bg-red-200 text-red-700 px-2.5 py-0.5 rounded transition-colors font-medium"
+										>
+											Try Again
+										</button>
+									</div>
+								</div>
+							)}
 
-						{!duration && !isGeneratingDuration && !durationError && (
-							<p className="text-xs text-slate-400 italic">Not estimated yet</p>
-						)}
-					</div>
+							{duration && !isGeneratingDuration && !durationError && (
+								<p className="text-slate-900 font-bold text-base sm:text-lg leading-snug break-words">
+									{duration}
+								</p>
+							)}
+
+							{!duration && !isGeneratingDuration && !durationError && (
+								<p className="text-xs text-slate-400 italic">Not estimated yet</p>
+							)}
+						</>
+					)}
 				</div>
 
 				{/* Actions Box */}
@@ -379,150 +341,30 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 		() => loadEvaluationLog()
 	);
 	const requestCounterRef = useRef(0);
-	const scrollContainerRef = useRef<HTMLDivElement>(null);
-	const isScrubbingRef = useRef(false);
-	const columnRefs = useRef<Partial<Record<ProviderId, HTMLDivElement | null>>>({});
-	const [scrollMetrics, setScrollMetrics] = useState({
-		scrollWidth: 0,
-		clientWidth: 0,
-		scrollLeft: 0,
-	});
-	const [activeScrollModel, setActiveScrollModel] = useState<ProviderId | null>(null);
+	const sectionRefs = useRef<Partial<Record<ProviderId, HTMLDivElement | null>>>({});
 
+	// Preserve consistent display order: Groq → Cloudflare → Cohere → Gemini → OpenRouter
+	const DISPLAY_ORDER: ProviderId[] = [
+		"groq",
+		"cloudflare",
+		"cohere",
+		"gemini",
+		"openrouter",
+	];
 	const activeProviders: ProviderId[] =
-		selectedModels.length > 0 ? selectedModels : ["groq"];
+		selectedModels.length > 0
+			? [...selectedModels].sort(
+					(a, b) => DISPLAY_ORDER.indexOf(a) - DISPLAY_ORDER.indexOf(b)
+			  )
+			: ["groq"];
 	const isMultiModel = activeProviders.length > 1;
 
-	const getColumnScrollLeft = (prov: ProviderId): number => {
-		const el = scrollContainerRef.current;
-		const node = columnRefs.current[prov];
-		if (!el || !node) return 0;
-		const raw =
-			node.getBoundingClientRect().left -
-			el.getBoundingClientRect().left +
-			el.scrollLeft;
-		const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
-		return Math.min(maxScroll, Math.max(0, raw));
-	};
-
-	const updateScrollState = () => {
-		const el = scrollContainerRef.current;
-		if (!el) return;
-		const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
-		setScrollMetrics({
-			scrollWidth: el.scrollWidth,
-			clientWidth: el.clientWidth,
-			scrollLeft: Math.min(maxScroll, Math.max(0, el.scrollLeft)),
-		});
-
-		// Detect whichever model column is closest to the left edge of the viewport
-		let closest: ProviderId | null = null;
-		let minDist = Infinity;
-		for (const prov of activeProviders) {
-			const node = columnRefs.current[prov];
-			if (!node) continue;
-			const dist = Math.abs(
-				node.getBoundingClientRect().left - el.getBoundingClientRect().left
-			);
-			if (dist < minDist) {
-				minDist = dist;
-				closest = prov;
-			}
-		}
-		if (closest) setActiveScrollModel(closest);
-	};
-
-	const handleScrubberChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-		const el = scrollContainerRef.current;
-		if (!el) return;
-		const nextLeft = Number(e.target.value);
-		isScrubbingRef.current = true;
-		// Instant direct pixel update — zero CSS smooth-scroll fighting or snap bounce
-		el.scrollLeft = nextLeft;
-		setScrollMetrics((prev) => ({
-			...prev,
-			scrollLeft: nextLeft,
-		}));
-		let closest: ProviderId | null = null;
-		let minDist = Infinity;
-		for (const prov of activeProviders) {
-			const node = columnRefs.current[prov];
-			if (!node) continue;
-			const dist = Math.abs(
-				node.getBoundingClientRect().left - el.getBoundingClientRect().left
-			);
-			if (dist < minDist) {
-				minDist = dist;
-				closest = prov;
-			}
-		}
-		if (closest) setActiveScrollModel(closest);
-		requestAnimationFrame(() => {
-			isScrubbingRef.current = false;
-		});
-	};
-
-	const handleMainCarouselScroll = () => {
-		if (isScrubbingRef.current) return;
-		updateScrollState();
-	};
-
-	const scrollModelsBy = (direction: "left" | "right") => {
-		const el = scrollContainerRef.current;
-		if (!el) return;
-		const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
-		if (maxScroll <= 4) return;
-		const stepDelta = Math.max(420, Math.floor(el.clientWidth * 0.78));
-		// Smooth wrap-around rotation: at the end → rotate to start; at start → rotate to end
-		if (direction === "right" && el.scrollLeft >= maxScroll - 8) {
-			el.scrollTo({ left: 0, behavior: "smooth" });
-		} else if (direction === "left" && el.scrollLeft <= 8) {
-			el.scrollTo({ left: maxScroll, behavior: "smooth" });
-		} else {
-			const target =
-				direction === "left"
-					? Math.max(0, el.scrollLeft - stepDelta)
-					: Math.min(maxScroll, el.scrollLeft + stepDelta);
-			el.scrollTo({ left: target, behavior: "smooth" });
+	const jumpToModelSection = (prov: ProviderId) => {
+		const node = sectionRefs.current[prov];
+		if (node) {
+			node.scrollIntoView({ behavior: "smooth", block: "start" });
 		}
 	};
-
-	const scrollToEdge = (edge: "start" | "end") => {
-		const el = scrollContainerRef.current;
-		if (!el) return;
-		const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
-		el.scrollTo({
-			left: edge === "start" ? 0 : maxScroll,
-			behavior: "smooth",
-		});
-	};
-
-	const scrollToModel = (prov: ProviderId) => {
-		const el = scrollContainerRef.current;
-		if (!el) return;
-		// Scroll horizontally ONLY (never hijacks vertical page scroll)
-		el.scrollTo({
-			left: getColumnScrollLeft(prov),
-			behavior: "smooth",
-		});
-		setActiveScrollModel(prov);
-	};
-
-	// Keep synced top scrollbar width accurate across model toggles, loading, and resizes
-	useEffect(() => {
-		if (!isMultiModel) return;
-		updateScrollState();
-		const el = scrollContainerRef.current;
-		if (!el || typeof ResizeObserver === "undefined") return;
-		const ro = new ResizeObserver(() => updateScrollState());
-		ro.observe(el);
-		window.addEventListener("resize", updateScrollState);
-		return () => {
-			ro.disconnect();
-			window.removeEventListener("resize", updateScrollState);
-		};
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [isMultiModel, activeProviders.length, runs]);
 
 	const buildEvalFromResult = (
 		genRes: InstructionGenerationResult,
@@ -908,121 +750,14 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 	const anyLoading = activeProviders.some((p) => runs[p]?.isLoading);
 	const hasAnyComparisonData = Object.keys(evaluationsByProvider).length > 0;
 
-	const currentModelIdx = Math.max(
-		0,
-		activeScrollModel ? activeProviders.indexOf(activeScrollModel) : 0
-	);
-	const maxScroll = Math.max(0, scrollMetrics.scrollWidth - scrollMetrics.clientWidth);
-	const showScrubber = isMultiModel && maxScroll > 4;
-
-	const renderHorizontalNavBar = (position: "top" | "bottom") => {
-		if (!isMultiModel) return null;
-		return (
-			<div
-				className={`bg-white/95 backdrop-blur rounded-xl border border-slate-200 px-3 py-2.5 shadow-sm space-y-2 ${
-					position === "top" ? "sticky top-[70px] z-20" : ""
-				}`}
-			>
-				<div className="flex flex-wrap items-center justify-between gap-2.5">
-					<div className="flex items-center gap-1.5 flex-wrap">
-						<span className="text-[11px] font-semibold text-slate-500 mr-1 whitespace-nowrap">
-							{currentModelIdx + 1} / {activeProviders.length}:
-						</span>
-						{activeProviders.map((prov) => {
-							const isActive = activeProviders[currentModelIdx] === prov;
-							return (
-								<button
-									key={`${position}-${prov}`}
-									type="button"
-									onClick={() => scrollToModel(prov)}
-									className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-all whitespace-nowrap ${
-										isActive
-											? `${PROVIDER_META[prov].pillClass} ring-2 ring-offset-1 ring-slate-300 shadow-xs`
-											: `${PROVIDER_META[prov].pillClass} opacity-80 hover:opacity-100`
-									}`}
-								>
-									{PROVIDER_META[prov].label}
-								</button>
-							);
-						})}
-					</div>
-
-					<div className="flex items-center gap-1">
-						<button
-							type="button"
-							onClick={() => scrollToEdge("start")}
-							aria-label="Jump to first model"
-							title="Jump to start"
-							className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-medium transition-colors"
-						>
-							<ChevronsLeft className="w-3.5 h-3.5" />
-							<span className="hidden sm:inline">Start</span>
-						</button>
-						<button
-							type="button"
-							onClick={() => scrollModelsBy("left")}
-							aria-label="Scroll models left (wraps to end)"
-							title="Previous model (rotates left)"
-							className="p-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 shadow-xs transition-colors"
-						>
-							<ChevronLeft className="w-4 h-4" />
-						</button>
-						<button
-							type="button"
-							onClick={() => scrollModelsBy("right")}
-							aria-label="Scroll models right (wraps to start)"
-							title="Next model (rotates right)"
-							className="p-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 shadow-xs transition-colors"
-						>
-							<ChevronRight className="w-4 h-4" />
-						</button>
-						<button
-							type="button"
-							onClick={() => scrollToEdge("end")}
-							aria-label="Jump to last model"
-							title="Jump to end"
-							className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-medium transition-colors"
-						>
-							<span className="hidden sm:inline">End</span>
-							<ChevronsRight className="w-3.5 h-3.5" />
-						</button>
-					</div>
-				</div>
-
-				{/* Butter-smooth horizontal drag scrubber (direct pixel sync, never stuck or snapping) */}
-				{showScrubber && (
-					<div className="flex items-center gap-2.5 pt-0.5">
-						<span className="text-[10px] font-medium text-slate-400 whitespace-nowrap select-none">
-							Slide
-						</span>
-						<input
-							type="range"
-							min={0}
-							max={Math.round(maxScroll)}
-							step={1}
-							value={Math.min(Math.round(maxScroll), Math.max(0, Math.round(scrollMetrics.scrollLeft)))}
-							onChange={handleScrubberChange}
-							onInput={handleScrubberChange as unknown as React.FormEventHandler<HTMLInputElement>}
-							aria-label={`${position} horizontal model slider`}
-							className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-grab active:cursor-grabbing accent-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-300"
-						/>
-						<span className="text-[10px] font-mono text-slate-400 w-9 text-right whitespace-nowrap select-none">
-							{maxScroll > 0 ? Math.round((scrollMetrics.scrollLeft / maxScroll) * 100) : 0}%
-						</span>
-					</div>
-				)}
-			</div>
-		);
-	};
-
 	return (
-		<div className="w-full space-y-4">
-			{/* Section Header with friendly mode indicator */}
+		<div className="w-full space-y-6">
+			{/* Section Header with quick vertical jump pills */}
 			<div className="flex flex-wrap items-center justify-between gap-3">
 				<div className="flex items-center gap-2.5 flex-wrap">
 					<h3 className="text-lg sm:text-xl font-bold text-slate-900">
 						{isMultiModel
-							? `Side-by-Side Model Evaluation (${activeProviders.length} Models)`
+							? `Model Evaluation (${activeProviders.length} Models)`
 							: `${PROVIDER_META[activeProviders[0]].label} Evaluation`}
 					</h3>
 					<span
@@ -1034,39 +769,39 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 					>
 						{isMultiModel && <GitCompareArrows className="w-3.5 h-3.5" />}
 						{isMultiModel
-							? "Use Top or Bottom Controls to Rotate Horizontally"
-							: "Full-Screen Single Model View"}
+							? "Stacked Vertically • Normal Page Scroll"
+							: "Full-Width Single Model View"}
 					</span>
 				</div>
+
+				{/* Optional vertical quick-jump pills (scrolls down smoothly, zero horizontal scrolling) */}
+				{isMultiModel && (
+					<div className="flex items-center gap-1.5 flex-wrap">
+						{activeProviders.map((prov, idx) => (
+							<button
+								key={prov}
+								type="button"
+								onClick={() => jumpToModelSection(prov)}
+								className={`px-3 py-1 rounded-full text-xs font-semibold border transition-colors whitespace-nowrap ${PROVIDER_META[prov].pillClass}`}
+							>
+								{idx + 1}. {PROVIDER_META[prov].label}
+							</button>
+						))}
+					</div>
+				)}
 			</div>
 
-			{/* Sticky Top Horizontal Rotation Controls + Smooth Slide Bar */}
-			{renderHorizontalNavBar("top")}
-
-			{/* Full-Screen Single Model OR Smooth Horizontal-Scroll Carousel for 2–5+ Models */}
-			<div
-				ref={scrollContainerRef}
-				onScroll={handleMainCarouselScroll}
-				className={
-					isMultiModel
-						? "relative flex overflow-x-auto gap-6 pb-4 items-start"
-						: "w-full"
-				}
-			>
+			{/* Vertically Stacked Full-Width Model Sections */}
+			<div className="w-full space-y-8">
 				{activeProviders.map((prov) => {
 					const run = runs[prov];
-					const colWidthClass = isMultiModel
-						? activeProviders.length === 2
-							? "w-[92vw] sm:w-[580px] xl:flex-1 xl:min-w-[580px] flex-shrink-0"
-							: "w-[92vw] sm:w-[580px] lg:w-[600px] flex-shrink-0"
-						: "w-full";
 					return (
-						<div
+						<section
 							key={prov}
 							ref={(el) => {
-								columnRefs.current[prov] = el;
+								sectionRefs.current[prov] = el as HTMLDivElement | null;
 							}}
-							className={colWidthClass}
+							className="w-full scroll-mt-24"
 						>
 							<ModelRunColumn
 								providerId={prov}
@@ -1078,7 +813,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 								error={run?.error}
 								customStepTypes={run?.customStepTypes || {}}
 								evaluationHistory={evaluationHistory}
-								isSideBySide={isMultiModel}
+								isSideBySide={false}
 								onEditStepType={(stepNum, newType) =>
 									handleEditStepType(prov, stepNum, newType)
 								}
@@ -1088,15 +823,12 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 								onClearHistory={handleClearHistory}
 								onRetry={() => handleRetryProvider(prov)}
 							/>
-						</div>
+						</section>
 					);
 				})}
 			</div>
 
-			{/* Bottom Horizontal Rotation Controls (synced with top so users can move easily at the end too) */}
-			{renderHorizontalNavBar("bottom")}
-
-			{/* Full-Width Bottom Comparison Table */}
+			{/* Full-Width Bottom Comparison Table & Best Model Recommendation */}
 			{hasAnyComparisonData && (isMultiModel || Object.keys(evaluationsByProvider).length > 1) && (
 				<div className="pt-2">
 					<ModelComparisonPanel
