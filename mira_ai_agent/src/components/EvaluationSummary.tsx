@@ -25,6 +25,8 @@ import {
 	formatCS,
 	downloadEvaluationWorkbook,
 	downloadSingleTaskWorkbook,
+	computeObjActSeqCoreMetrics,
+	computeCustomFlowCoreMetrics,
 } from "../utils/evaluation";
 
 export const getCategoryBadgeStyle = (category?: string): string => {
@@ -693,6 +695,113 @@ export const EvaluationSummary: React.FC<EvaluationSummaryProps> = ({
 							<span className="break-words">{evaluation.failureReason}</span>
 						</div>
 					</div>
+				)}
+
+				{/* Core Evaluation Metrics (5 journal metrics per module — vibrant color-coded cards) */}
+				{evaluation.totalSteps > 0 && (
+					(() => {
+						const palettes = [
+							{
+								card: "bg-gradient-to-br from-blue-50 via-sky-50 to-white border-blue-300 shadow-xs",
+								label: "text-blue-700",
+								value: "text-blue-950",
+								sub: "text-blue-600/80",
+							},
+							{
+								card: "bg-gradient-to-br from-emerald-50 via-teal-50 to-white border-emerald-300 shadow-xs",
+								label: "text-emerald-700",
+								value: "text-emerald-950",
+								sub: "text-emerald-600/80",
+							},
+							{
+								card: "bg-gradient-to-br from-violet-50 via-purple-50 to-white border-violet-300 shadow-xs",
+								label: "text-violet-700",
+								value: "text-violet-950",
+								sub: "text-violet-600/80",
+							},
+							{
+								card: "bg-gradient-to-br from-amber-50 via-orange-50 to-white border-amber-300 shadow-xs",
+								label: "text-amber-700",
+								value: "text-amber-950",
+								sub: "text-amber-700/80",
+							},
+							{
+								card: "bg-gradient-to-br from-cyan-50 via-indigo-50 to-white border-cyan-300 shadow-xs",
+								label: "text-cyan-700",
+								value: "text-cyan-950",
+								sub: "text-cyan-700/80",
+							},
+						];
+
+						if (evaluation.flowName === "ObjActSeq") {
+							const m = computeObjActSeqCoreMetrics(evaluation);
+							const items = [
+								{ label: "AOBA", value: `${m.aoba.pct.toFixed(1)}%`, sub: `${m.aoba.correct}/${m.aoba.total} pairs`, title: "Action–Object Binding Accuracy = (Correct pairs / Total pairs) × 100" },
+								{ label: "STV", value: `${m.stv.pct.toFixed(1)}%`, sub: `${m.stv.valid}/${m.stv.total} valid`, title: "State Transition Validity = (Valid transitions / Total transitions) × 100" },
+								{ label: "PSR", value: `${m.psr.pct.toFixed(1)}%`, sub: `${m.psr.satisfied}/${m.psr.total} satisfied`, title: "Precondition Satisfaction Rate = (Satisfied sets / Total sets) × 100" },
+								{ label: "EDA-F1", value: `${m.eda.f1Pct.toFixed(1)}%`, sub: `P:${m.eda.precision.toFixed(2)} R:${m.eda.recall.toFixed(2)}`, title: `Execution Dependency Accuracy (TP=${m.eda.tp}, FP=${m.eda.fp}, FN=${m.eda.fn})` },
+								{ label: "SVR", value: `${m.svr.pct.toFixed(1)}%`, sub: `${m.svr.valid}/${m.svr.total} sequences`, title: "Sequence Validity Rate = (Valid sequences / Total sequences) × 100" },
+							];
+							return (
+								<div className="bg-gradient-to-r from-indigo-50/60 via-white to-teal-50/60 rounded-xl p-3.5 border border-indigo-200/80 space-y-2.5">
+									<div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-indigo-900">
+										<span className="inline-flex items-center gap-1.5">
+											<Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+											ObjActSeq Core Evaluation Metrics (AOBA, STV, PSR, EDA-F1, SVR)
+										</span>
+										<span className="font-medium text-indigo-600/80 bg-white px-2 py-0.5 rounded-full border border-indigo-100">
+											Automated from task run
+										</span>
+									</div>
+									<div className={`grid gap-2.5 ${compact ? "grid-cols-2 sm:grid-cols-3" : "grid-cols-2 sm:grid-cols-5"}`}>
+										{items.map((item, idx) => {
+											const p = palettes[idx % palettes.length];
+											return (
+												<div key={item.label} title={item.title} className={`rounded-xl px-3 py-2.5 border ${p.card}`}>
+													<div className={`text-[10px] font-bold uppercase tracking-wide ${p.label}`}>{item.label}</div>
+													<div className={`text-base font-extrabold tabular-nums mt-0.5 ${p.value}`}>{item.value}</div>
+													<div className={`text-[10px] font-medium tabular-nums ${p.sub}`}>{item.sub}</div>
+												</div>
+											);
+										})}
+									</div>
+								</div>
+							);
+						}
+						const m = computeCustomFlowCoreMetrics(evaluation);
+						const items = [
+							{ label: "IGA", value: `${m.iga.pct.toFixed(1)}%`, sub: `${m.iga.correct}/${m.iga.total} valid`, title: "Instruction Generation Accuracy = (Correct instructions / Total expected) × 100" },
+							{ label: "ICS", value: `${m.ics.pct.toFixed(1)}%`, sub: `${m.ics.consistent}/${m.ics.total} consistent`, title: "Instruction Consistency Score = (Consistent instructions / Total instructions) × 100" },
+							{ label: "IDA (F1)", value: `${m.ida.f1Pct.toFixed(1)}%`, sub: `P:${m.ida.precision.toFixed(2)} R:${m.ida.recall.toFixed(2)}`, title: `Instruction Dependency Accuracy (TP=${m.ida.tp}, FP=${m.ida.fp}, FN=${m.ida.fn})` },
+							{ label: "ICR", value: `${m.icr.pct.toFixed(1)}%`, sub: `${m.icr.covered}/${m.icr.total} covered`, title: "Instruction Coverage Ratio = (Covered activities / Total required) × 100" },
+							{ label: "RIS", value: m.ris.pct === null ? "N/A" : `${m.ris.pct >= 0 ? "+" : ""}${m.ris.pct.toFixed(1)}%`, sub: m.ris.qBefore !== null && m.ris.qAfter !== null ? `${m.ris.qBefore.toFixed(0)} → ${m.ris.qAfter.toFixed(0)}` : "No refinement", title: "Refinement Improvement Score = [(Q_after − Q_before) / Q_before] × 100" },
+						];
+						return (
+							<div className="bg-gradient-to-r from-blue-50/60 via-white to-emerald-50/60 rounded-xl p-3.5 border border-blue-200/80 space-y-2.5">
+								<div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-blue-900">
+									<span className="inline-flex items-center gap-1.5">
+										<Sparkles className="w-3.5 h-3.5 text-blue-600" />
+										CustomFlow Core Evaluation Metrics (IGA, ICS, IDA, ICR, RIS)
+									</span>
+									<span className="font-medium text-blue-600/80 bg-white px-2 py-0.5 rounded-full border border-blue-100">
+										Automated from task run
+									</span>
+								</div>
+								<div className={`grid gap-2.5 ${compact ? "grid-cols-2 sm:grid-cols-3" : "grid-cols-2 sm:grid-cols-5"}`}>
+									{items.map((item, idx) => {
+										const p = palettes[idx % palettes.length];
+										return (
+											<div key={item.label} title={item.title} className={`rounded-xl px-3 py-2.5 border ${p.card}`}>
+												<div className={`text-[10px] font-bold uppercase tracking-wide ${p.label}`}>{item.label}</div>
+												<div className={`text-base font-extrabold tabular-nums mt-0.5 ${p.value}`}>{item.value}</div>
+												<div className={`text-[10px] font-medium tabular-nums ${p.sub}`}>{item.sub}</div>
+											</div>
+										);
+									})}
+								</div>
+							</div>
+						);
+					})()
 				)}
 
 				<div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">

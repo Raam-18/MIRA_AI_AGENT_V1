@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
 	Download,
 	CheckCircle2,
@@ -7,15 +7,20 @@ import {
 	GitCompareArrows,
 	Trophy,
 	Sparkles,
+	Trash2,
 } from "lucide-react";
 import { ObjActSeqProviderId } from "../ObjActSeq/aiProviders";
 import {
 	TaskEvaluation,
+	ObjActSeqComparisonSnapshot,
 	formatTimestampLocal,
 	formatDuration,
 	formatCS,
 	downloadModelComparisonWorkbook,
 	getBestModelRecommendation,
+	loadComparisonHistory,
+	saveComparisonSnapshot,
+	clearComparisonHistory,
 } from "../utils/evaluation";
 
 const PROVIDER_LABELS: Record<
@@ -132,22 +137,56 @@ export const ModelComparisonPanel: React.FC<ModelComparisonPanelProps> = ({
 		);
 	};
 
+	const [savedSnapshots, setSavedSnapshots] = useState<
+		ObjActSeqComparisonSnapshot[]
+	>(() => loadComparisonHistory());
+
+	const entryPayload = entries.map(({ providerLabel, evaluation }) => ({
+		providerLabel,
+		evaluation,
+	}));
+
+	// Automatically persist completed comparison into Task #1, #2, #3... history
+	const saveFingerprint = entries
+		.map(
+			(e) =>
+				`${e.id}:${e.evaluation.requestId}:${e.evaluation.status}:${e.evaluation.mps}:${e.evaluation.teMs}`
+		)
+		.join("|");
+
+	useEffect(() => {
+		if (!isComparing && entryPayload.length >= 1) {
+			const updated = saveComparisonSnapshot(entryPayload);
+			setSavedSnapshots(updated);
+		}
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [isComparing, saveFingerprint]);
+
 	const handleDownloadComparison = () => {
+		const latest = !isComparing
+			? saveComparisonSnapshot(entryPayload)
+			: savedSnapshots;
+		setSavedSnapshots(latest);
 		downloadModelComparisonWorkbook(
-			entries.map(({ providerLabel, evaluation }) => ({
-				providerLabel,
-				evaluation,
-			})),
+			latest.length > 0 ? latest : entryPayload,
 			"ISAA_ObjActSeq_Model_Comparison.xls"
 		);
 	};
 
-	const bestModel = getBestModelRecommendation(
-		entries.map(({ providerLabel, evaluation }) => ({
-			providerLabel,
-			evaluation,
-		}))
-	);
+	const handleDownloadThisTaskComparison = () => {
+		const reqTag = entries[0]?.evaluation.requestId || "Current";
+		downloadModelComparisonWorkbook(
+			entryPayload,
+			`ISAA_ObjActSeq_Comparison_${reqTag}.xls`
+		);
+	};
+
+	const handleClearSaved = () => {
+		clearComparisonHistory();
+		setSavedSnapshots([]);
+	};
+
+	const bestModel = getBestModelRecommendation(entryPayload);
 
 	return (
 		<section className="bg-white rounded-2xl border border-slate-200 shadow-md overflow-hidden">
@@ -157,6 +196,12 @@ export const ModelComparisonPanel: React.FC<ModelComparisonPanelProps> = ({
 					<h4 className="text-sm sm:text-base font-bold text-white">
 						Model Performance Comparison — {titleProviders}
 					</h4>
+					{savedSnapshots.length > 0 && (
+						<span className="text-xs font-semibold bg-white/20 text-white px-2.5 py-0.5 rounded-full border border-white/25">
+							Saved: {savedSnapshots.length}{" "}
+							{savedSnapshots.length === 1 ? "Task" : "Tasks"}
+						</span>
+					)}
 					{isComparing && (
 						<span className="text-xs bg-white/20 text-white px-2 py-0.5 rounded-full">
 							Comparing...
@@ -164,15 +209,38 @@ export const ModelComparisonPanel: React.FC<ModelComparisonPanelProps> = ({
 					)}
 				</div>
 
-				<button
-					type="button"
-					onClick={handleDownloadComparison}
-					className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-600 text-white transition-colors shadow-sm"
-					title="Downloads Excel with Metric Comparison Matrix, Side-by-Side Step Columns, All Steps Detail, and Per-Model Formula Summary"
-				>
-					<Download className="w-3.5 h-3.5" />
-					Download Comparison Excel — Matrix + Steps ({entries.length})
-				</button>
+				<div className="flex items-center gap-2 flex-wrap">
+					<button
+						type="button"
+						onClick={handleDownloadThisTaskComparison}
+						className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-blue-800 hover:bg-blue-50 transition-colors shadow-sm"
+						title="Downloads model comparison Excel ONLY for this current single task"
+					>
+						<Download className="w-3.5 h-3.5" />
+						This Task Excel
+					</button>
+					<button
+						type="button"
+						onClick={handleDownloadComparison}
+						className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-600 text-white transition-colors shadow-sm"
+						title="Downloads clean Model Comparison Excel for ALL saved tasks (Task #1, #2, #3...) with S.No and Model Averages"
+					>
+						<Download className="w-3.5 h-3.5" />
+						All Saved ({Math.max(savedSnapshots.length, 1)}{" "}
+						{Math.max(savedSnapshots.length, 1) === 1 ? "Task" : "Tasks"})
+					</button>
+					{savedSnapshots.length > 0 && (
+						<button
+							type="button"
+							onClick={handleClearSaved}
+							className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/15 hover:bg-rose-500 text-white border border-white/25 transition-colors"
+							title="Clear saved comparison history"
+						>
+							<Trash2 className="w-3.5 h-3.5" />
+							Clear Saved
+						</button>
+					)}
+				</div>
 			</div>
 
 			<div className="overflow-x-auto">

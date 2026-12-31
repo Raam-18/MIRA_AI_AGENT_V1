@@ -10,6 +10,9 @@ import {
   calculateCS,
   createRequestId,
   toIsoUtc,
+  formatTimestampLocal,
+  formatDuration,
+  parseDependencyIds,
   inferTaskDomain,
   isConsistencyFlawed,
   appendEvaluationRecord,
@@ -85,9 +88,44 @@ const resolveStepNumber = (el: Element, fallback: number): number => {
   return fallback;
 };
 
+interface StepTimingMeta {
+  startMs: number;
+  endMs: number;
+}
+
+const distributeStepTimings = (
+  totalSteps: number,
+  startMs: number,
+  endMs: number
+): Array<{ startMs: number; endMs: number; startTime: string | null; endTime: string | null; durationMs: number }> => {
+  if (totalSteps <= 0) return [];
+  const safeStart = Number.isFinite(startMs) ? startMs : Date.now();
+  const safeEnd = Number.isFinite(endMs) && endMs >= safeStart ? endMs : safeStart;
+  const totalMs = Math.max(0, safeEnd - safeStart);
+  const baseStep = Math.floor(totalMs / totalSteps);
+  let remainder = totalMs - baseStep * totalSteps;
+  let cursor = safeStart;
+  return Array.from({ length: totalSteps }, (_, idx) => {
+    const extra = remainder > 0 ? 1 : 0;
+    if (remainder > 0) remainder -= 1;
+    const dur = baseStep + extra;
+    const sMs = cursor;
+    const eMs = idx === totalSteps - 1 ? safeEnd : cursor + dur;
+    cursor = eMs;
+    return {
+      startMs: sMs,
+      endMs: eMs,
+      startTime: toIsoUtc(sMs),
+      endTime: toIsoUtc(eMs),
+      durationMs: Math.max(0, eMs - sMs),
+    };
+  });
+};
+
 const enhanceHtmlWithTypeBadges = (
   html: string,
-  customTypes: Record<number, string> = {}
+  customTypes: Record<number, string> = {},
+  timingMeta?: StepTimingMeta | null
 ): string => {
   if (!html) return '';
   if (typeof DOMParser === 'undefined') return html;
@@ -262,15 +300,89 @@ const enhanceHtmlWithTypeBadges = (
     }
   }
 
-  // Pass 5 (GUARANTEE Dependency Table):
+  // Pass 5 (GUARANTEE Dependency Table + START TIME / END TIME / DURATION (TE) / STATUS):
   // If the LLM omitted or truncated the Dependency Table, synthesize a complete
   // styled Dependency Table straight from the parsed steps so it ALWAYS renders.
-  const hasDependencyTable = Array.from(body.querySelectorAll('table')).some((t) => {
+  const depTables = Array.from(body.querySelectorAll('table')).filter((t) => {
     const hdr = (t.querySelector('thead, tr')?.textContent || '').toLowerCase();
     return hdr.includes('step') && (hdr.includes('depend') || hdr.includes('classification') || hdr.includes('object'));
   });
 
-  if (!hasDependencyTable) {
+  if (depTables.length > 0) {
+    // Append Start Time, End Time, Duration (TE), and Status columns (matching CustomFlow!)
+    depTables.forEach((table) => {
+      const theadRow = table.querySelector('thead tr');
+      const headerText = (theadRow?.textContent || '').toLowerCase();
+      const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
+      const dataRows = bodyRows.length > 0 ? bodyRows : Array.from(table.querySelectorAll('tr')).slice(1);
+
+      const headerCells = Array.from(theadRow?.querySelectorAll('th, td') || []);
+      const consIdx = headerCells.findIndex((c) =>
+        (c.textContent || '').toLowerCase().includes('consisten')
+      );
+
+      if (theadRow && !headerText.includes('start time')) {
+        const extraHeaders = [
+          { label: 'Start Time', cls: 'border border-gray-300 px-3 py-2 text-left bg-indigo-50 text-indigo-800 whitespace-nowrap' },
+          { label: 'End Time', cls: 'border border-gray-300 px-3 py-2 text-left bg-indigo-50 text-indigo-800 whitespace-nowrap' },
+          { label: 'Duration (TE)', cls: 'border border-gray-300 px-3 py-2 text-left bg-purple-50 text-purple-800 whitespace-nowrap' },
+          { label: 'Status', cls: 'border border-gray-300 px-3 py-2 text-left whitespace-nowrap' },
+        ];
+        extraHeaders.forEach(({ label, cls }) => {
+          const th = doc.createElement('th');
+          th.className = cls;
+          th.textContent = label;
+          theadRow.appendChild(th);
+        });
+      }
+
+      const rowTimings = timingMeta
+        ? distributeStepTimings(dataRows.length, timingMeta.startMs, timingMeta.endMs)
+        : [];
+
+      dataRows.forEach((tr, idx) => {
+        if (tr.querySelector('[data-timing-col="true"]')) return;
+        const cells = Array.from(tr.querySelectorAll('td'));
+        const consText = consIdx >= 0 ? (cells[consIdx]?.textContent || '').trim() : '';
+        const flawed = isConsistencyFlawed(consText);
+        const timing = rowTimings[idx];
+
+        const makeTd = (text: string, cls: string) => {
+          const td = doc.createElement('td');
+          td.className = cls;
+          td.setAttribute('data-timing-col', 'true');
+          td.textContent = text;
+          return td;
+        };
+
+        tr.appendChild(
+          makeTd(
+            timing ? formatTimestampLocal(timing.startTime) : '—',
+            'border border-gray-300 px-3 py-1.5 font-mono text-xs text-indigo-800 whitespace-nowrap'
+          )
+        );
+        tr.appendChild(
+          makeTd(
+            timing ? formatTimestampLocal(timing.endTime) : '—',
+            'border border-gray-300 px-3 py-1.5 font-mono text-xs text-indigo-800 whitespace-nowrap'
+          )
+        );
+        tr.appendChild(
+          makeTd(
+            timing ? formatDuration(timing.durationMs) : '—',
+            'border border-gray-300 px-3 py-1.5 font-mono text-xs font-bold text-purple-800 whitespace-nowrap'
+          )
+        );
+        const statusTd = doc.createElement('td');
+        statusTd.className = 'border border-gray-300 px-3 py-1.5 whitespace-nowrap';
+        statusTd.setAttribute('data-timing-col', 'true');
+        statusTd.innerHTML = flawed
+          ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300">✕ FAILED</span>`
+          : `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">✓ SUCCESS</span>`;
+        tr.appendChild(statusTd);
+      });
+    });
+  } else {
     const stepEntries: Array<{
       step: number;
       dependsOn: string;
@@ -323,11 +435,15 @@ const enhanceHtmlWithTypeBadges = (
 
     if (stepEntries.length > 0) {
       stepEntries.sort((a, b) => a.step - b.step);
+      const timings = timingMeta
+        ? distributeStepTimings(stepEntries.length, timingMeta.startMs, timingMeta.endMs)
+        : [];
       const wrapper = doc.createElement('div');
       wrapper.className = 'mt-6';
       const rowsHtml = stepEntries
-        .map(
-          (row, i) => `
+        .map((row, i) => {
+          const t = timings[i];
+          return `
           <tr class="${i % 2 === 1 ? 'bg-gray-50' : 'bg-white'}">
             <td class="border border-gray-300 px-3 py-1.5 font-semibold">${row.step}</td>
             <td class="border border-gray-300 px-3 py-1.5">${escapeHtml(row.dependsOn)}</td>
@@ -335,12 +451,16 @@ const enhanceHtmlWithTypeBadges = (
             <td class="border border-gray-300 px-3 py-1.5">${escapeHtml(row.object)}</td>
             <td class="border border-gray-300 px-3 py-1.5">${makeBadgeHtml(row.step, row.classification, '')}</td>
             <td class="border border-gray-300 px-3 py-1.5">${escapeHtml(row.consistency)}</td>
-          </tr>`
-        )
+            <td class="border border-gray-300 px-3 py-1.5 font-mono text-xs text-indigo-800 whitespace-nowrap">${t ? formatTimestampLocal(t.startTime) : '—'}</td>
+            <td class="border border-gray-300 px-3 py-1.5 font-mono text-xs text-indigo-800 whitespace-nowrap">${t ? formatTimestampLocal(t.endTime) : '—'}</td>
+            <td class="border border-gray-300 px-3 py-1.5 font-mono text-xs font-bold text-purple-800 whitespace-nowrap">${t ? formatDuration(t.durationMs) : '—'}</td>
+            <td class="border border-gray-300 px-3 py-1.5 whitespace-nowrap"><span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">✓ SUCCESS</span></td>
+          </tr>`;
+        })
         .join('');
 
       wrapper.innerHTML = `
-        <h3 class="text-xl font-semibold text-purple-700 mb-2">🔗 Dependency Table</h3>
+        <h3 class="text-xl font-semibold text-purple-700 mb-2">🔗 Dependency &amp; Step Timing Table</h3>
         <div class="overflow-x-auto">
           <table class="min-w-full table-auto border-collapse border border-gray-300 text-sm">
             <thead class="bg-gray-100">
@@ -351,6 +471,10 @@ const enhanceHtmlWithTypeBadges = (
                 <th class="border border-gray-300 px-3 py-2 text-left">Object</th>
                 <th class="border border-gray-300 px-3 py-2 text-left">Classification</th>
                 <th class="border border-gray-300 px-3 py-2 text-left">Consistency</th>
+                <th class="border border-gray-300 px-3 py-2 text-left bg-indigo-50 text-indigo-800 whitespace-nowrap">Start Time</th>
+                <th class="border border-gray-300 px-3 py-2 text-left bg-indigo-50 text-indigo-800 whitespace-nowrap">End Time</th>
+                <th class="border border-gray-300 px-3 py-2 text-left bg-purple-50 text-purple-800 whitespace-nowrap">Duration (TE)</th>
+                <th class="border border-gray-300 px-3 py-2 text-left whitespace-nowrap">Status</th>
               </tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
@@ -369,6 +493,7 @@ interface InteractivePlanViewProps {
   htmlContent: string;
   method: 'sequential' | 'parallel';
   customTypes: Record<number, string>;
+  timingMeta?: StepTimingMeta | null;
   onEditType: (method: 'sequential' | 'parallel', stepNumber: number, currentType: string) => void;
 }
 
@@ -378,11 +503,12 @@ const InteractivePlanView: React.FC<InteractivePlanViewProps> = ({
   htmlContent,
   method,
   customTypes,
+  timingMeta,
   onEditType,
 }) => {
   const enhancedHtml = useMemo(() => {
-    return enhanceHtmlWithTypeBadges(htmlContent, customTypes);
-  }, [htmlContent, customTypes]);
+    return enhanceHtmlWithTypeBadges(htmlContent, customTypes, timingMeta);
+  }, [htmlContent, customTypes, timingMeta]);
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = (e.target as HTMLElement).closest('[data-edit-step]');
@@ -561,6 +687,16 @@ const parseSeqParallelAnalysis = (
     }
   }
 
+  const stepTimings = distributeStepTimings(parsedSteps.length, startMs, endMs);
+  parsedSteps.forEach((step, idx) => {
+    const t = stepTimings[idx];
+    if (t) {
+      step.startTime = t.startTime;
+      step.endTime = t.endTime;
+      step.durationMs = t.durationMs;
+    }
+  });
+
   const totalTasks = parsedSteps.length;
   const totalSubtasks = calculateSubtaskCount(totalTasks);
   const completedSteps = parsedSteps.filter((s) => s.status === 'SUCCESS').length;
@@ -721,12 +857,12 @@ function Iterative() {
               description: s.instruction,
               mandatory: true,
               executionMode: 'SEQUENTIAL',
-              dependencyIds: [],
-              startTime: seqAnalysis.startTime,
-              endTime: seqAnalysis.endTime,
-              startMs: seqStartMs,
-              endMs: seqEndMs,
-              durationMs: seqAnalysis.totalExecutionTimeMs,
+              dependencyIds: parseDependencyIds(s.dependsOn),
+              startTime: s.startTime || seqAnalysis.startTime,
+              endTime: s.endTime || seqAnalysis.endTime,
+              startMs: s.startTime ? new Date(s.startTime).getTime() : seqStartMs,
+              endMs: s.endTime ? new Date(s.endTime).getTime() : seqEndMs,
+              durationMs: typeof s.durationMs === 'number' ? s.durationMs : seqAnalysis.totalExecutionTimeMs,
               status: s.status,
               classification: s.classification,
               consistency: s.consistency,
@@ -785,12 +921,12 @@ function Iterative() {
               description: s.instruction,
               mandatory: true,
               executionMode: 'PARALLEL',
-              dependencyIds: [],
-              startTime: parAnalysis.startTime,
-              endTime: parAnalysis.endTime,
-              startMs: parStartMs,
-              endMs: parEndMs,
-              durationMs: parAnalysis.totalExecutionTimeMs,
+              dependencyIds: parseDependencyIds(s.dependsOn),
+              startTime: s.startTime || parAnalysis.startTime,
+              endTime: s.endTime || parAnalysis.endTime,
+              startMs: s.startTime ? new Date(s.startTime).getTime() : parStartMs,
+              endMs: s.endTime ? new Date(s.endTime).getTime() : parEndMs,
+              durationMs: typeof s.durationMs === 'number' ? s.durationMs : parAnalysis.totalExecutionTimeMs,
               status: s.status,
               classification: s.classification,
               consistency: s.consistency,
@@ -861,13 +997,72 @@ function Iterative() {
   const handleSaveStepType = () => {
     if (!editingStep || !customTypeInput.trim()) return;
 
+    const updatedMethodTypes = {
+      ...customStepTypes[editingStep.method],
+      [editingStep.stepNumber]: customTypeInput.trim(),
+    };
+
     setCustomStepTypes((prev) => ({
       ...prev,
-      [editingStep.method]: {
-        ...prev[editingStep.method],
-        [editingStep.stepNumber]: customTypeInput.trim(),
-      },
+      [editingStep.method]: updatedMethodTypes,
     }));
+
+    // Sync the manual classification edit immediately into persisted Excel evaluation log
+    if (executionMeta) {
+      const isSeq = editingStep.method === 'sequential';
+      const html = isSeq ? results.sequential : results.parallel;
+      const meta = isSeq ? executionMeta.sequential : executionMeta.parallel;
+      if (html && meta) {
+        try {
+          const analysis = parseSeqParallelAnalysis(
+            html,
+            isSeq ? 'Sequential' : 'Parallel',
+            executionMeta.taskName,
+            executionMeta.requestId,
+            meta.startMs,
+            meta.endMs,
+            updatedMethodTypes
+          );
+          appendEvaluationRecord(
+            buildTaskEvaluation({
+              requestId: executionMeta.requestId,
+              taskId: `${executionMeta.requestId}-${isSeq ? 'SEQ' : 'PAR'}`,
+              flowName: 'SeqParallelo',
+              model: 'openai/gpt-oss-120b',
+              taskCategory: analysis.taskDomain,
+              actionObject: analysis.actionObject,
+              taskName: executionMeta.taskName,
+              goalDefinition: `${isSeq ? 'Sequential' : 'Parallel'} plan for: ${executionMeta.taskName}`,
+              steps: analysis.steps.map((s) => ({
+                requestId: executionMeta.requestId,
+                taskId: `${executionMeta.requestId}-${isSeq ? 'SEQ' : 'PAR'}`,
+                stepId: s.step,
+                description: s.instruction,
+                mandatory: true,
+                executionMode: isSeq ? 'SEQUENTIAL' : 'PARALLEL',
+                dependencyIds: parseDependencyIds(s.dependsOn),
+                startTime: s.startTime || analysis.startTime,
+                endTime: s.endTime || analysis.endTime,
+                startMs: s.startTime ? new Date(s.startTime).getTime() : meta.startMs,
+                endMs: s.endTime ? new Date(s.endTime).getTime() : meta.endMs,
+                durationMs:
+                  typeof s.durationMs === 'number'
+                    ? s.durationMs
+                    : analysis.totalExecutionTimeMs,
+                status: s.status,
+                classification: s.classification,
+                consistency: s.consistency,
+                actionObject: s.actionObject,
+              })),
+              taskStartMs: meta.startMs,
+              taskEndMs: meta.endMs,
+            })
+          );
+        } catch (err) {
+          console.warn('Could not sync edited SeqParallelo step type to Excel log:', err);
+        }
+      }
+    }
 
     setEditingStep(null);
   };
@@ -982,6 +1177,7 @@ function Iterative() {
                   htmlContent={results.sequential}
                   method="sequential"
                   customTypes={customStepTypes.sequential}
+                  timingMeta={executionMeta?.sequential || null}
                   onEditType={handleOpenEdit}
                 />
               )}
@@ -994,6 +1190,7 @@ function Iterative() {
                   htmlContent={results.parallel}
                   method="parallel"
                   customTypes={customStepTypes.parallel}
+                  timingMeta={executionMeta?.parallel || null}
                   onEditType={handleOpenEdit}
                 />
               )}

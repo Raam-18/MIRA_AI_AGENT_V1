@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
 	CheckCircle2,
 	XCircle,
@@ -13,6 +13,8 @@ import {
 	Trophy,
 	Zap,
 	Sparkles,
+	Database,
+	Trash2,
 } from "lucide-react";
 import {
 	SeqParallelAnalysisRecord,
@@ -20,6 +22,11 @@ import {
 	formatDuration,
 	formatCS,
 	downloadSeqParallelWorkbook,
+	downloadEvaluationWorkbook,
+	loadEvaluationLog,
+	loadSeqParallelHistory,
+	saveSeqParallelRecords,
+	clearSeqParallelHistory,
 	getBestSeqParallelRecommendation,
 	splitActionAndObject,
 } from "../utils/evaluation";
@@ -32,13 +39,51 @@ interface SeqParallelFinalAnalysisProps {
 export const SeqParallelFinalAnalysis: React.FC<
 	SeqParallelFinalAnalysisProps
 > = ({ records }) => {
+	const [savedHistory, setSavedHistory] = useState<SeqParallelAnalysisRecord[]>(
+		() => loadSeqParallelHistory()
+	);
+	const [allTasksCount, setAllTasksCount] = useState<number>(
+		() => loadEvaluationLog().length
+	);
+
+	const saveFingerprint = records
+		.map(
+			(r) =>
+				`${r.requestId}:${r.executionMode}:${r.taskStatus}:${r.maxProgressScore}:${r.steps
+					.map((s) => s.classification)
+					.join(",")}`
+		)
+		.join("|");
+
+	useEffect(() => {
+		if (records && records.length > 0) {
+			const updated = saveSeqParallelRecords(records);
+			setSavedHistory(updated);
+			setAllTasksCount(loadEvaluationLog().length);
+		}
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [saveFingerprint]);
+
 	if (!records || records.length === 0) return null;
 
 	const handleDownloadAll = () => {
+		const latest = saveSeqParallelRecords(records);
+		setSavedHistory(latest);
 		downloadSeqParallelWorkbook(
-			records,
+			latest.length > 0 ? latest : records,
 			"ISAA_SeqParallelo_Final_Analysis.xls"
 		);
+	};
+
+	const handleDownloadCombinedDataset = () => {
+		const all = loadEvaluationLog();
+		setAllTasksCount(all.length);
+		downloadEvaluationWorkbook(all, "ISAA_All_Tasks_Dataset.xls");
+	};
+
+	const handleClearSaved = () => {
+		clearSeqParallelHistory();
+		setSavedHistory([]);
 	};
 
 	const handleDownloadSingle = (rec: SeqParallelAnalysisRecord) => {
@@ -47,6 +92,10 @@ export const SeqParallelFinalAnalysis: React.FC<
 			`ISAA_${rec.executionMode}_Analysis_${rec.requestId}.xls`
 		);
 	};
+
+	const savedTaskCount = new Set(
+		savedHistory.map((h) => h.requestId)
+	).size;
 
 	const seqRec = records.find((r) => r.executionMode === "Sequential");
 	const parRec = records.find((r) => r.executionMode === "Parallel");
@@ -89,14 +138,40 @@ export const SeqParallelFinalAnalysis: React.FC<
 						Final Analysis — Sequential &amp; Parallel Execution
 					</h3>
 				</div>
-				<button
-					type="button"
-					onClick={handleDownloadAll}
-					className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white shadow-sm transition-all"
-				>
-					<Download className="w-4 h-4" />
-					Download Excel
-				</button>
+				<div className="flex items-center gap-2 flex-wrap">
+					<button
+						type="button"
+						onClick={handleDownloadAll}
+						className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white shadow-sm transition-all"
+						title="Downloads ALL saved Sequential & Parallel tasks with S.No and Dependency Timing Table"
+					>
+						<Download className="w-4 h-4" />
+						Download Excel ({Math.max(savedTaskCount, 1)}{" "}
+						{Math.max(savedTaskCount, 1) === 1 ? "Task" : "Tasks"})
+					</button>
+					{allTasksCount > 0 && (
+						<button
+							type="button"
+							onClick={handleDownloadCombinedDataset}
+							className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-white/20 hover:bg-white/30 text-white border border-white/30 shadow-sm transition-all"
+							title="Downloads All Data from CustomFlow, ObjActSeq, and SeqParallelo in separate clear sheets"
+						>
+							<Database className="w-4 h-4" />
+							All Data ({allTasksCount})
+						</button>
+					)}
+					{savedHistory.length > 0 && (
+						<button
+							type="button"
+							onClick={handleClearSaved}
+							className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg text-xs font-semibold bg-white/15 hover:bg-rose-500 text-white border border-white/25 transition-colors"
+							title="Clear saved SeqParallelo history"
+						>
+							<Trash2 className="w-3.5 h-3.5" />
+							Clear
+						</button>
+					)}
+				</div>
 			</div>
 
 			{/* Head-to-Head Research Metrics Summary Table */}

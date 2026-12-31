@@ -19,6 +19,7 @@ import {
 } from "../components/EvaluationSummary";
 import {
 	buildTaskEvaluation,
+	computeCustomFlowQualityScore,
 	createRequestId,
 	formatTimestampLocal,
 	formatDuration,
@@ -112,18 +113,25 @@ function Chat() {
 				idx + 1 === stepNum ? { ...inst, type: normalized } : inst
 			)
 		);
-		recomputeEvaluation(nextDeps);
+		recomputeEvaluation(nextDeps, null, nextInstructions);
 		setTypeEditModal(null);
 	};
 
-	const recomputeEvaluation = (depsList, metaOverride = null) => {
+	const recomputeEvaluation = (
+		depsList,
+		metaOverride = null,
+		instructionsOverride = null
+	) => {
 		const reqId = activeRequestId || createRequestId("CF");
 		const taskId = `${reqId}-T1`;
 		const genMeta = metaOverride || generationMeta;
 		const genStartMs = genMeta?.taskStartMs ?? taskEvaluation?.taskStartMs ?? Date.now();
 		const genEndMs = genMeta?.taskEndMs ?? taskEvaluation?.taskEndMs ?? Date.now();
 		const category = genMeta?.taskCategory || activeCategory || "General Task";
-		const instSource = finalResults?.instructions || currentInstructions;
+		const instSource =
+			instructionsOverride && instructionsOverride.length > 0
+				? instructionsOverride
+				: finalResults?.instructions || currentInstructions;
 
 		const stepEvents = depsList.map((dep, idx) => {
 			const inst = instSource[idx] || {};
@@ -184,11 +192,22 @@ function Chat() {
 			taskError: allStepsPassed ? "" : finalResults?.error || "",
 			finalizeDurationMs:
 				finalResults?.finalizeDurationMs ?? taskEvaluation?.finalizeDurationMs ?? null,
+			refinementBeforeScore:
+				typeof taskEvaluation?.refinementBeforeScore === "number"
+					? taskEvaluation.refinementBeforeScore
+					: taskEvaluation
+					? computeCustomFlowQualityScore(taskEvaluation)
+					: null,
 		});
+		const afterScore = computeCustomFlowQualityScore(updatedEval);
+		const finalizedEval = {
+			...updatedEval,
+			refinementAfterScore: afterScore,
+		};
 
-		setTaskEvaluation(updatedEval);
-		setEvaluationHistory(appendEvaluationRecord(updatedEval));
-		return updatedEval;
+		setTaskEvaluation(finalizedEval);
+		setEvaluationHistory(appendEvaluationRecord(finalizedEval));
+		return finalizedEval;
 	};
 
 	const handleToggleStepStatus = (stepId) => {
