@@ -22,6 +22,7 @@ import {
 	saveComparisonSnapshot,
 	clearComparisonHistory,
 } from "../utils/evaluation";
+import { ObjActSeqComparisonTable } from "./ModuleComparisonTable";
 
 const PROVIDER_LABELS: Record<
 	ObjActSeqProviderId,
@@ -423,6 +424,16 @@ export const ModelComparisonPanel: React.FC<ModelComparisonPanelProps> = ({
 						)}
 					</tbody>
 				</table>
+			</div>
+
+			{/* Live Table 2: ObjActSeq Existing vs Proposed (Screen 2 — Individual + All History Excel) */}
+			<div className="p-4 sm:p-5 bg-slate-50/60 border-t border-slate-200">
+				<ObjActSeqComparisonTable
+					evaluations={entries.map((entry) => ({
+						providerLabel: entry.providerLabel,
+						evaluation: entry.evaluation,
+					}))}
+				/>
 			</div>
 
 			{/* Attractive Best Model Suggestion — ALWAYS AT THE VERY BOTTOM */}

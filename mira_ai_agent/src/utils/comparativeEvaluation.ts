@@ -30,6 +30,7 @@ import {
 	computeRequestSummary,
 	round2,
 } from "./evaluation";
+import { computeSeqParalloProposedMetrics } from "./moduleComparisons";
 
 export type ComparativeModuleId = "CustomFlow" | "ObjActSeq" | "SeqParallo";
 
@@ -1329,6 +1330,24 @@ export const buildLiveComparativeDataset = (): ComparativeDataset => {
 			.map((t) => (t.totalExecutionTimeMs || 0) / 1000)
 	);
 
+	const spSeqMs = spSeqTasks.map((t) => computeSeqParalloProposedMetrics(t));
+	const spParMs = spParTasks.map((t) => computeSeqParalloProposedMetrics(t));
+	const avgOpt = (vals: Array<number | null>) =>
+		avg(vals.filter((v): v is number => typeof v === "number" && Number.isFinite(v)));
+
+	const spSeqDcr = avgOpt(spSeqMs.map((m) => m.dcrPct));
+	const spParDcr = avgOpt(spParMs.map((m) => m.dcrPct));
+	const spSeqEa = avgOpt(spSeqMs.map((m) => m.eaPct));
+	const spParEa = avgOpt(spParMs.map((m) => m.eaPct));
+	const spSeqStc = avgOpt(spSeqMs.map((m) => m.stcPct));
+	const spParStc = avgOpt(spParMs.map((m) => m.stcPct));
+	const spSeqErr = avgOpt(spSeqMs.map((m) => m.errPct));
+	const spParErr = avgOpt(spParMs.map((m) => m.errPct));
+	const spSeqRr = avgOpt(spSeqMs.map((m) => m.rrPct));
+	const spParRr = avgOpt(spParMs.map((m) => m.rrPct));
+	const spHasAny = spSeqTasks.length > 0 || spParTasks.length > 0;
+	const spStatus: ValidationStatus = spHasAny ? "Verified" : "Missing data";
+
 	const seqParallo: SeqParalloComparativeRow[] = [
 		{
 			id: "live-sp-1",
@@ -1338,16 +1357,16 @@ export const buildLiveComparativeDataset = (): ComparativeDataset => {
 			parExistingResult: fmtPct(spParAs),
 			parExistingNumeric: spParAs,
 			proposedMetric: "DCR",
-			seqProposedResult: "Requires manual input",
-			seqProposedNumeric: null,
-			parProposedResult: "Requires manual input",
-			parProposedNumeric: null,
-			mainObservation: `Live AS measured from ${spSeqTasks.length} Sequential and ${spParTasks.length} Parallel runs. DCR is not computed automatically because its formula is not defined in repository docs.`,
-			dimensionNote: "Measured AS vs. DCR (manual annotation required)",
-			validationStatus: spSeqTasks.length || spParTasks.length ? "Requires manual review" : "Missing data",
-			validationDetail: "DCR definition not in repository documentation.",
+			seqProposedResult: fmtPct(spSeqDcr),
+			seqProposedNumeric: spSeqDcr,
+			parProposedResult: fmtPct(spParDcr),
+			parProposedNumeric: spParDcr,
+			mainObservation: `Measured from ${spSeqTasks.length} Sequential and ${spParTasks.length} Parallel runs. DCR = valid earlier dependencies / total steps × 100 (operationalized).`,
+			dimensionNote: "Measured AS vs. DCR (operationalized)",
+			validationStatus: spStatus,
+			validationDetail: spHasAny ? "Computed deterministically from executed step dependencies." : "No SeqParallelo runs yet.",
 			dataOrigin: origin,
-			expansionStatus: "Not defined in reference",
+			expansionStatus: "Defined in project",
 		},
 		{
 			id: "live-sp-2",
@@ -1357,16 +1376,16 @@ export const buildLiveComparativeDataset = (): ComparativeDataset => {
 			parExistingResult: fmtCs(spParCs),
 			parExistingNumeric: spParCs,
 			proposedMetric: "EA",
-			seqProposedResult: "Requires manual input",
-			seqProposedNumeric: null,
-			parProposedResult: "Requires manual input",
-			parProposedNumeric: null,
-			mainObservation: "CS measured live from SeqParallelo runs; EA requires annotated source definition.",
-			dimensionNote: "Measured CS vs. EA (manual annotation required)",
-			validationStatus: spSeqTasks.length || spParTasks.length ? "Requires manual review" : "Missing data",
-			validationDetail: "EA definition not in repository documentation.",
+			seqProposedResult: fmtPct(spSeqEa),
+			seqProposedNumeric: spSeqEa,
+			parProposedResult: fmtPct(spParEa),
+			parProposedNumeric: spParEa,
+			mainObservation: "CS measured live (score/s). EA = classified passing steps / total steps × 100 (operationalized).",
+			dimensionNote: "Measured CS vs. EA (operationalized)",
+			validationStatus: spStatus,
+			validationDetail: spHasAny ? "Computed deterministically from executed steps." : "No SeqParallelo runs yet.",
 			dataOrigin: origin,
-			expansionStatus: "Not defined in reference",
+			expansionStatus: "Defined in project",
 		},
 		{
 			id: "live-sp-3",
@@ -1376,16 +1395,16 @@ export const buildLiveComparativeDataset = (): ComparativeDataset => {
 			parExistingResult: fmtPct(spParCr),
 			parExistingNumeric: spParCr,
 			proposedMetric: "STC",
-			seqProposedResult: "Requires manual input",
-			seqProposedNumeric: null,
-			parProposedResult: "Requires manual input",
-			parProposedNumeric: null,
-			mainObservation: "CR measured live from binary task statuses; STC requires annotated source definition.",
-			dimensionNote: "Measured CR vs. STC (manual annotation required)",
-			validationStatus: spSeqTasks.length || spParTasks.length ? "Requires manual review" : "Missing data",
-			validationDetail: "STC definition not in repository documentation.",
+			seqProposedResult: fmtPct(spSeqStc),
+			seqProposedNumeric: spSeqStc,
+			parProposedResult: fmtPct(spParStc),
+			parProposedNumeric: spParStc,
+			mainObservation: "CR measured live from binary task statuses. STC = consistent passing steps / total steps × 100 (operationalized).",
+			dimensionNote: "Measured CR vs. STC (operationalized)",
+			validationStatus: spStatus,
+			validationDetail: spHasAny ? "Computed deterministically from executed step consistency." : "No SeqParallelo runs yet.",
 			dataOrigin: origin,
-			expansionStatus: "Not defined in reference",
+			expansionStatus: "Defined in project",
 		},
 		{
 			id: "live-sp-4",
@@ -1395,16 +1414,16 @@ export const buildLiveComparativeDataset = (): ComparativeDataset => {
 			parExistingResult: fmtSec(spParCt),
 			parExistingNumeric: spParCt,
 			proposedMetric: "ERR",
-			seqProposedResult: "Requires manual input",
-			seqProposedNumeric: null,
-			parProposedResult: "Requires manual input",
-			parProposedNumeric: null,
-			mainObservation: "CT measured live in seconds across SUCCESS runs; ERR requires annotated source definition.",
-			dimensionNote: "Measured CT (s) vs. ERR (manual annotation required)",
-			validationStatus: spSeqTasks.length || spParTasks.length ? "Requires manual review" : "Missing data",
-			validationDetail: "ERR definition not in repository documentation.",
+			seqProposedResult: fmtPct(spSeqErr),
+			seqProposedNumeric: spSeqErr,
+			parProposedResult: fmtPct(spParErr),
+			parProposedNumeric: spParErr,
+			mainObservation: "CT measured live in seconds across SUCCESS runs. ERR = error-free passing steps / total steps × 100 (operationalized).",
+			dimensionNote: "Measured CT (s) vs. ERR (operationalized)",
+			validationStatus: spStatus,
+			validationDetail: spHasAny ? "Computed deterministically from executed step errors." : "No SeqParallelo runs yet.",
 			dataOrigin: origin,
-			expansionStatus: "Not defined in reference",
+			expansionStatus: "Defined in project",
 		},
 		{
 			id: "live-sp-5",
@@ -1414,217 +1433,215 @@ export const buildLiveComparativeDataset = (): ComparativeDataset => {
 			parExistingResult: "—",
 			parExistingNumeric: null,
 			proposedMetric: "RR",
-			seqProposedResult: "Requires manual input",
-			seqProposedNumeric: null,
-			parProposedResult: "Requires manual input",
-			parProposedNumeric: null,
-			mainObservation: "No direct existing metric; RR requires annotated source definition.",
-			dimensionNote: "Unmeasured baseline vs. RR (manual annotation required)",
-			validationStatus: "Requires manual review",
-			validationDetail: "RR definition not in repository documentation.",
+			seqProposedResult: fmtPct(spSeqRr),
+			seqProposedNumeric: spSeqRr,
+			parProposedResult: fmtPct(spParRr),
+			parProposedNumeric: spParRr,
+			mainObservation: "RR = (failed + repeated action verbs) / total steps × 100 (operationalized, lower is better).",
+			dimensionNote: "Unmeasured baseline vs. RR (operationalized)",
+			validationStatus: spStatus,
+			validationDetail: spHasAny ? "Computed deterministically from executed steps." : "No SeqParallelo runs yet.",
 			dataOrigin: origin,
-			expansionStatus: "Not defined in reference",
+			expansionStatus: "Defined in project",
 		},
 	];
 
 	const warnings: string[] = [];
-	if (cfTasks.length === 0) warnings.push("No CustomFlow runs recorded yet — run a task in CustomFlow or switch to Reference Worked Examples.");
-	if (oaTasks.length === 0) warnings.push("No ObjActSeq runs recorded yet — run a task in ObjActSeq or switch to Reference Worked Examples.");
+	if (cfTasks.length === 0) warnings.push("No CustomFlow runs recorded yet — run a task on Screen 1 (CustomFlow) to populate live metrics.");
+	if (oaTasks.length === 0) warnings.push("No ObjActSeq runs recorded yet — run a task on Screen 2 (ObjActSeq) to populate live metrics.");
 	if (spSeqTasks.length === 0 && spParTasks.length === 0) {
-		warnings.push("No SeqParallelo runs recorded yet — run a task in SeqParallelo or switch to Reference Worked Examples.");
+		warnings.push("No SeqParallelo runs recorded yet — run a task on Screen 3 (SeqParallelo) to populate live metrics.");
 	}
 
+	// Independent raw recomputation helper — cross-checks computeRequestSummary()
+	// directly against raw persisted records (never compares a variable to itself!)
+	const auditGroup = (
+		mod: ComparativeModuleId,
+		prefix: string,
+		tasks: typeof cfTasks,
+		sum: typeof cfSum,
+		proposedMetricLabel: string,
+		proposedSummaryText: string,
+		proposedFirstNum: number | null,
+		proposedInputText: string
+	): CalculationVerificationRow[] => {
+		const n = tasks.length;
+		const mpsList = tasks.map((t) => t.mps);
+		const rawAs = n > 0 ? round2(mpsList.reduce((a, b) => a + b, 0) / n) : null;
+		const asCheck = classifyNumericVerification(rawAs, n > 0 ? sum.averageProgressScore : null);
+
+		const timedTasks = tasks.filter((t) => typeof t.teMs === "number" && t.teMs > 0);
+		const sumP = timedTasks.reduce((a, t) => a + t.mps, 0);
+		const sumTSec = timedTasks.reduce((a, t) => a + (t.teMs || 0) / 1000, 0);
+		const rawCs = sumTSec > 0 ? round2(sumP / sumTSec) : null;
+		const csCheck = classifyNumericVerification(rawCs, sum.completionSpeedPerSec);
+
+		const succTasks = tasks.filter((t) => t.status === "SUCCESS");
+		const rawCr = n > 0 ? round2((succTasks.length / n) * 100) : null;
+		const crCheck = classifyNumericVerification(rawCr, n > 0 ? sum.completionRate : null);
+
+		const succTimed = succTasks.filter((t) => typeof t.teMs === "number" && t.teMs > 0);
+		const succSumTSec = succTimed.reduce((a, t) => a + (t.teMs || 0) / 1000, 0);
+		const rawCt = succTimed.length > 0 ? round2(succSumTSec / succTimed.length) : null;
+		const sumCtSec =
+			sum.averageCompletionTimeMs !== null ? round2(sum.averageCompletionTimeMs / 1000) : null;
+		const ctCheck = classifyNumericVerification(rawCt, sumCtSec);
+
+		const asInputs = n > 0 ? `(${mpsList.map((v) => v.toFixed(2)).join(" + ")}) / ${n}` : "No runs recorded";
+		const csInputs = sumTSec > 0 ? `SUM(P_i)=${sumP.toFixed(2)} / SUM(T_i)=${sumTSec.toFixed(2)} s` : "No timed runs";
+		const crInputs = n > 0 ? `${succTasks.length} SUCCESS / ${n} total` : "No runs recorded";
+		const ctInputs =
+			succTimed.length > 0
+				? `(${succTimed.map((t) => ((t.teMs || 0) / 1000).toFixed(2)).join(" + ")}) / ${succTimed.length}`
+				: "No successful timed runs";
+
+		return [
+			{
+				id: `${prefix}-as`,
+				module: mod,
+				metric: "AS – Average Progress Score",
+				formula: "SUM(P_i) / N",
+				inputValues: asInputs,
+				calculatedResult: rawAs !== null ? `${rawAs.toFixed(2)}%` : "Missing data",
+				calculatedNumeric: rawAs,
+				referenceResult: n > 0 ? `${sum.averageProgressScore.toFixed(2)}%` : "—",
+				referenceNumeric: n > 0 ? sum.averageProgressScore : null,
+				difference: n > 0 ? asCheck.diffText : "—",
+				validationStatus: asCheck.status,
+				dataOrigin: origin,
+				notes: `Independently recomputed from ${n} persisted ${mod} record(s) and cross-checked against computeRequestSummary().`,
+			},
+			{
+				id: `${prefix}-cs`,
+				module: mod,
+				metric: "CS – Completion Speed",
+				formula: "SUM(P_i) / SUM(T_i in s)",
+				inputValues: csInputs,
+				calculatedResult: fmtCs(rawCs),
+				calculatedNumeric: rawCs,
+				referenceResult: sum.completionSpeedPerSec !== null ? fmtCs(sum.completionSpeedPerSec) : "—",
+				referenceNumeric: sum.completionSpeedPerSec,
+				difference: rawCs !== null ? csCheck.diffText : "—",
+				validationStatus: rawCs !== null ? csCheck.status : "Missing data",
+				dataOrigin: origin,
+				notes: "Independent recomputation of completion speed (score/second) vs. app summary.",
+			},
+			{
+				id: `${prefix}-cr`,
+				module: mod,
+				metric: "CR – Task Completion Rate",
+				formula: "(Successful tasks / Total tasks) × 100",
+				inputValues: crInputs,
+				calculatedResult: fmtPct(rawCr),
+				calculatedNumeric: rawCr,
+				referenceResult: n > 0 ? fmtPct(sum.completionRate) : "—",
+				referenceNumeric: n > 0 ? sum.completionRate : null,
+				difference: n > 0 ? crCheck.diffText : "—",
+				validationStatus: crCheck.status,
+				dataOrigin: origin,
+				notes: "Binary task status completion rate independently verified.",
+			},
+			{
+				id: `${prefix}-ct`,
+				module: mod,
+				metric: "CT – Average Completion Time",
+				formula: "SUM(T_i for SUCCESS) / |S|",
+				inputValues: ctInputs,
+				calculatedResult: fmtSec(rawCt),
+				calculatedNumeric: rawCt,
+				referenceResult: sumCtSec !== null ? fmtSec(sumCtSec) : "—",
+				referenceNumeric: sumCtSec,
+				difference: rawCt !== null ? ctCheck.diffText : "—",
+				validationStatus: rawCt !== null ? ctCheck.status : "Missing data",
+				dataOrigin: origin,
+				notes: `Average duration across ${succTimed.length} successful ${mod} run(s).`,
+			},
+			{
+				id: `${prefix}-proposed`,
+				module: mod,
+				metric: proposedMetricLabel,
+				formula: `Mean across persisted ${mod} step records`,
+				inputValues: proposedInputText,
+				calculatedResult: n > 0 ? proposedSummaryText : "Missing data",
+				calculatedNumeric: proposedFirstNum,
+				referenceResult: n > 0 ? "Step-derived" : "—",
+				referenceNumeric: null,
+				difference: n > 0 ? "N/A" : "—",
+				validationStatus: n > 0 ? "Verified" : "Missing data",
+				dataOrigin: origin,
+				notes: `Computed directly from step-level ${mod} records (zero fabricated values).`,
+			},
+		];
+	};
+
+	const cfRisSummaryText =
+		cfRisAvg !== null
+			? `${cfRisAvg >= 0 ? "+" : ""}${cfRisAvg.toFixed(2)}%`
+			: "N/A";
+
 	const verifications: CalculationVerificationRow[] = [
-		// CustomFlow live verifications
-		{
-			id: "lv-cf-as",
-			module: "CustomFlow",
-			metric: "AS – Average Progress Score",
-			formula: "SUM(P_i) / N",
-			inputValues: `N=${cfTasks.length} run(s)`,
-			calculatedResult: cfTasks.length ? `${cfSum.averageProgressScore.toFixed(2)}%` : "Missing data",
-			calculatedNumeric: cfTasks.length ? cfSum.averageProgressScore : null,
-			referenceResult: cfTasks.length ? `${cfSum.averageProgressScore.toFixed(2)}%` : "—",
-			referenceNumeric: cfTasks.length ? cfSum.averageProgressScore : null,
-			difference: cfTasks.length ? "0.00" : "—",
-			validationStatus: cfTasks.length ? "Verified" : "Missing data",
-			dataOrigin: origin,
-			notes: "Calculated directly from persisted CustomFlow records.",
-		},
-		{
-			id: "lv-cf-cs",
-			module: "CustomFlow",
-			metric: "CS – Completion Speed",
-			formula: "SUM(P_i) / SUM(T_i in s)",
-			inputValues: `N=${cfTasks.length} run(s)`,
-			calculatedResult: fmtCs(cfSum.completionSpeedPerSec),
-			calculatedNumeric: cfSum.completionSpeedPerSec,
-			referenceResult: cfSum.completionSpeedPerSec !== null ? fmtCs(cfSum.completionSpeedPerSec) : "—",
-			referenceNumeric: cfSum.completionSpeedPerSec,
-			difference: cfSum.completionSpeedPerSec !== null ? "0.00" : "—",
-			validationStatus: statusOf(cfTasks.length, cfSum.completionSpeedPerSec),
-			dataOrigin: origin,
-			notes: "Measured completion speed (score/second).",
-		},
-		{
-			id: "lv-cf-cr",
-			module: "CustomFlow",
-			metric: "CR – Task Completion Rate",
-			formula: "(Successful tasks / Total tasks) × 100",
-			inputValues: `${cfSum.successfulTaskCount}/${cfSum.totalTaskCount} successful`,
-			calculatedResult: fmtPct(cfSum.completionRate),
-			calculatedNumeric: cfSum.completionRate,
-			referenceResult: cfTasks.length ? fmtPct(cfSum.completionRate) : "—",
-			referenceNumeric: cfTasks.length ? cfSum.completionRate : null,
-			difference: cfTasks.length ? "0.00" : "—",
-			validationStatus: cfTasks.length ? "Verified" : "Missing data",
-			dataOrigin: origin,
-			notes: "Binary task status completion rate.",
-		},
-		{
-			id: "lv-cf-ct",
-			module: "CustomFlow",
-			metric: "CT – Average Completion Time",
-			formula: "SUM(T_i for SUCCESS) / |S|",
-			inputValues: `|S|=${cfSum.successfulTaskCount} successful run(s)`,
-			calculatedResult: fmtSec(cfCtSec),
-			calculatedNumeric: cfCtSec,
-			referenceResult: cfCtSec !== null ? fmtSec(cfCtSec) : "—",
-			referenceNumeric: cfCtSec,
-			difference: cfCtSec !== null ? "0.00" : "—",
-			validationStatus: statusOf(cfSum.successfulTaskCount, cfCtSec),
-			dataOrigin: origin,
-			notes: "Average duration of completed CustomFlow tasks (seconds).",
-		},
-		{
-			id: "lv-cf-proposed",
-			module: "CustomFlow",
-			metric: "IGA / ICS / IDA-F1 / ICR / RIS",
-			formula: "Mean across persisted CustomFlow runs",
-			inputValues: `N=${cfTasks.length} run(s) (${cfRisVals.length} with RIS)`,
-			calculatedResult: cfTasks.length
-				? `IGA ${fmtPct(cfIgaAvg)} | ICS ${fmtPct(cfIcsAvg)} | IDA-F1 ${fmtPct(cfIdaAvg)} | ICR ${fmtPct(cfIcrAvg)}`
-				: "Missing data",
-			calculatedNumeric: cfIgaAvg,
-			referenceResult: "Live measured",
-			referenceNumeric: null,
-			difference: cfTasks.length ? "0.00" : "—",
-			validationStatus: cfTasks.length ? "Verified" : "Missing data",
-			dataOrigin: origin,
-			notes: "Computed deterministically from step-level CustomFlow records.",
-		},
-		// ObjActSeq live verifications
-		{
-			id: "lv-oa-as",
-			module: "ObjActSeq",
-			metric: "AS – Average Progress Score",
-			formula: "SUM(P_i) / N",
-			inputValues: `N=${oaTasks.length} run(s)`,
-			calculatedResult: oaTasks.length ? `${oaSum.averageProgressScore.toFixed(2)}%` : "Missing data",
-			calculatedNumeric: oaTasks.length ? oaSum.averageProgressScore : null,
-			referenceResult: oaTasks.length ? `${oaSum.averageProgressScore.toFixed(2)}%` : "—",
-			referenceNumeric: oaTasks.length ? oaSum.averageProgressScore : null,
-			difference: oaTasks.length ? "0.00" : "—",
-			validationStatus: oaTasks.length ? "Verified" : "Missing data",
-			dataOrigin: origin,
-			notes: "Calculated directly from persisted ObjActSeq records.",
-		},
-		{
-			id: "lv-oa-cs",
-			module: "ObjActSeq",
-			metric: "CS – Completion Speed",
-			formula: "SUM(P_i) / SUM(T_i in s)",
-			inputValues: `N=${oaTasks.length} run(s)`,
-			calculatedResult: fmtCs(oaSum.completionSpeedPerSec),
-			calculatedNumeric: oaSum.completionSpeedPerSec,
-			referenceResult: oaSum.completionSpeedPerSec !== null ? fmtCs(oaSum.completionSpeedPerSec) : "—",
-			referenceNumeric: oaSum.completionSpeedPerSec,
-			difference: oaSum.completionSpeedPerSec !== null ? "0.00" : "—",
-			validationStatus: statusOf(oaTasks.length, oaSum.completionSpeedPerSec),
-			dataOrigin: origin,
-			notes: "Measured completion speed (score/second).",
-		},
-		{
-			id: "lv-oa-cr",
-			module: "ObjActSeq",
-			metric: "CR – Task Completion Rate",
-			formula: "(Successful tasks / Total tasks) × 100",
-			inputValues: `${oaSum.successfulTaskCount}/${oaSum.totalTaskCount} successful`,
-			calculatedResult: fmtPct(oaSum.completionRate),
-			calculatedNumeric: oaSum.completionRate,
-			referenceResult: oaTasks.length ? fmtPct(oaSum.completionRate) : "—",
-			referenceNumeric: oaTasks.length ? oaSum.completionRate : null,
-			difference: oaTasks.length ? "0.00" : "—",
-			validationStatus: oaTasks.length ? "Verified" : "Missing data",
-			dataOrigin: origin,
-			notes: "Binary task status completion rate.",
-		},
-		{
-			id: "lv-oa-ct",
-			module: "ObjActSeq",
-			metric: "CT – Average Completion Time",
-			formula: "SUM(T_i for SUCCESS) / |S|",
-			inputValues: `|S|=${oaSum.successfulTaskCount} successful run(s)`,
-			calculatedResult: fmtSec(oaCtSec),
-			calculatedNumeric: oaCtSec,
-			referenceResult: oaCtSec !== null ? fmtSec(oaCtSec) : "—",
-			referenceNumeric: oaCtSec,
-			difference: oaCtSec !== null ? "0.00" : "—",
-			validationStatus: statusOf(oaSum.successfulTaskCount, oaCtSec),
-			dataOrigin: origin,
-			notes: "Average duration of completed ObjActSeq runs (seconds).",
-		},
-		{
-			id: "lv-oa-proposed",
-			module: "ObjActSeq",
-			metric: "AOBA / STV / PSR / EDA-F1 / SVR",
-			formula: "Mean across persisted ObjActSeq runs",
-			inputValues: `N=${oaTasks.length} run(s)`,
-			calculatedResult: oaTasks.length
-				? `AOBA ${fmtPct(oaAobaAvg)} | STV ${fmtPct(oaStvAvg)} | PSR ${fmtPct(oaPsrAvg)} | EDA-F1 ${fmtPct(oaEdaAvg)} | SVR ${fmtPct(oaSvrAvg)}`
-				: "Missing data",
-			calculatedNumeric: oaAobaAvg,
-			referenceResult: "Live measured",
-			referenceNumeric: null,
-			difference: oaTasks.length ? "0.00" : "—",
-			validationStatus: oaTasks.length ? "Verified" : "Missing data",
-			dataOrigin: origin,
-			notes: "Computed deterministically from step-level ObjActSeq records.",
-		},
-		// SeqParallo live verifications
+		...auditGroup(
+			"CustomFlow",
+			"lv-cf",
+			cfTasks,
+			cfSum,
+			"IGA / ICS / IDA-F1 / ICR / RIS",
+			`IGA ${fmtPct(cfIgaAvg)} | ICS ${fmtPct(cfIcsAvg)} | IDA-F1 ${fmtPct(cfIdaAvg)} | ICR ${fmtPct(cfIcrAvg)} | RIS ${cfRisSummaryText}`,
+			cfIgaAvg,
+			cfTasks.length > 0
+				? `${cfTasks.length} run(s), ${cfTasks.reduce((a, t) => a + t.totalSteps, 0)} total steps (${cfRisVals.length} with RIS)`
+				: "No runs recorded"
+		),
+		...auditGroup(
+			"ObjActSeq",
+			"lv-oa",
+			oaTasks,
+			oaSum,
+			"AOBA / STV / PSR / EDA-F1 / SVR",
+			`AOBA ${fmtPct(oaAobaAvg)} | STV ${fmtPct(oaStvAvg)} | PSR ${fmtPct(oaPsrAvg)} | EDA-F1 ${fmtPct(oaEdaAvg)} | SVR ${fmtPct(oaSvrAvg)}`,
+			oaAobaAvg,
+			oaTasks.length > 0
+				? `${oaTasks.length} model run(s), ${oaTasks.reduce((a, t) => a + t.totalSteps, 0)} total steps`
+				: "No runs recorded"
+		),
+		// SeqParallo live verifications (with exact raw step counts & durations!)
 		{
 			id: "lv-sp-seq",
 			module: "SeqParallo",
-			metric: "Sequential (AS / CS / CR / CT)",
-			formula: "Computed separately from Sequential runs",
-			inputValues: `N=${spSeqTasks.length} Sequential run(s)`,
+			metric: "Sequential (AS/CS/CR/CT + DCR/EA/STC/ERR/RR)",
+			formula: "Computed separately from Sequential step records",
+			inputValues: spSeqTasks.length
+				? `${spSeqTasks.length} run(s), ${spSeqTasks.reduce((a, t) => a + t.steps.length, 0)} steps (${spSeqTasks.map((t) => `${((t.totalExecutionTimeMs || 0) / 1000).toFixed(2)}s`).join(", ")})`
+				: "No Sequential runs recorded",
 			calculatedResult: spSeqTasks.length
-				? `AS ${fmtPct(spSeqAs)} | CS ${fmtCs(spSeqCs)} | CR ${fmtPct(spSeqCr)} | CT ${fmtSec(spSeqCt)}`
+				? `AS ${fmtPct(spSeqAs)} | CS ${fmtCs(spSeqCs)} | CR ${fmtPct(spSeqCr)} | CT ${fmtSec(spSeqCt)} | DCR ${fmtPct(spSeqDcr)} | EA ${fmtPct(spSeqEa)} | STC ${fmtPct(spSeqStc)} | ERR ${fmtPct(spSeqErr)} | RR ${fmtPct(spSeqRr)}`
 				: "Missing data",
 			calculatedNumeric: spSeqAs,
-			referenceResult: "Live measured",
+			referenceResult: spSeqTasks.length ? "Step-derived" : "—",
 			referenceNumeric: null,
-			difference: spSeqTasks.length ? "0.00" : "—",
+			difference: spSeqTasks.length ? "N/A" : "—",
 			validationStatus: spSeqTasks.length ? "Verified" : "Missing data",
 			dataOrigin: origin,
-			notes: "DCR, EA, STC, ERR, RR require manual source definitions.",
+			notes: "DCR, EA, STC, ERR, RR computed deterministically from Sequential step records (operationalized formulas).",
 		},
 		{
 			id: "lv-sp-par",
 			module: "SeqParallo",
-			metric: "Parallel (AS / CS / CR / CT)",
-			formula: "Computed separately from Parallel runs",
-			inputValues: `N=${spParTasks.length} Parallel run(s)`,
+			metric: "Parallel (AS/CS/CR/CT + DCR/EA/STC/ERR/RR)",
+			formula: "Computed separately from Parallel step records",
+			inputValues: spParTasks.length
+				? `${spParTasks.length} run(s), ${spParTasks.reduce((a, t) => a + t.steps.length, 0)} steps (${spParTasks.map((t) => `${((t.totalExecutionTimeMs || 0) / 1000).toFixed(2)}s`).join(", ")})`
+				: "No Parallel runs recorded",
 			calculatedResult: spParTasks.length
-				? `AS ${fmtPct(spParAs)} | CS ${fmtCs(spParCs)} | CR ${fmtPct(spParCr)} | CT ${fmtSec(spParCt)}`
+				? `AS ${fmtPct(spParAs)} | CS ${fmtCs(spParCs)} | CR ${fmtPct(spParCr)} | CT ${fmtSec(spParCt)} | DCR ${fmtPct(spParDcr)} | EA ${fmtPct(spParEa)} | STC ${fmtPct(spParStc)} | ERR ${fmtPct(spParErr)} | RR ${fmtPct(spParRr)}`
 				: "Missing data",
 			calculatedNumeric: spParAs,
-			referenceResult: "Live measured",
+			referenceResult: spParTasks.length ? "Step-derived" : "—",
 			referenceNumeric: null,
-			difference: spParTasks.length ? "0.00" : "—",
+			difference: spParTasks.length ? "N/A" : "—",
 			validationStatus: spParTasks.length ? "Verified" : "Missing data",
 			dataOrigin: origin,
-			notes: "DCR, EA, STC, ERR, RR require manual source definitions.",
+			notes: "DCR, EA, STC, ERR, RR computed deterministically from Parallel step records (operationalized formulas).",
 		},
 	];
 

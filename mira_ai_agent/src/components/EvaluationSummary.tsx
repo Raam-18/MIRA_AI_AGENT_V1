@@ -28,6 +28,7 @@ import {
 	computeObjActSeqCoreMetrics,
 	computeCustomFlowCoreMetrics,
 } from "../utils/evaluation";
+import { CustomFlowComparisonTable } from "./ModuleComparisonTable";
 
 export const getCategoryBadgeStyle = (category?: string): string => {
 	const cat = (category || "").toLowerCase();
@@ -802,6 +803,11 @@ export const EvaluationSummary: React.FC<EvaluationSummaryProps> = ({
 							</div>
 						);
 					})()
+				)}
+
+				{/* Live Table 1: CustomFlow Existing vs Proposed (Screen 1 — Individual + All History Excel) */}
+				{evaluation.flowName === "CustomFlow" && evaluation.totalSteps > 0 && (
+					<CustomFlowComparisonTable evaluation={evaluation} />
 				)}
 
 				<div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">

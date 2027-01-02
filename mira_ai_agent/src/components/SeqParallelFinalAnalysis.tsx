@@ -31,6 +31,7 @@ import {
 	splitActionAndObject,
 } from "../utils/evaluation";
 import { getCategoryBadgeStyle } from "./EvaluationSummary";
+import { SeqParalloComparisonTable } from "./ModuleComparisonTable";
 
 interface SeqParallelFinalAnalysisProps {
 	records: SeqParallelAnalysisRecord[];
@@ -520,6 +521,9 @@ export const SeqParallelFinalAnalysis: React.FC<
 						</div>
 					);
 				})}
+				{/* Live Table 3: SeqParallo Sequential vs Parallel Comparison (Screen 3 — Individual + All History Excel) */}
+				<SeqParalloComparisonTable records={records} />
+
 				{/* Attractive Best Execution Mode Suggestion — ALWAYS AT THE VERY BOTTOM */}
 				{bestMode && (
 					<div
