@@ -2,6 +2,7 @@ import React from "react";
 import Chat from "./customFlow/customFlow";
 import CSV from "./ObjActSeq/ObjActSeq";
 import Iterative from "./seqParallelo/seqParallelo";
+import ComparativeEvaluation from "./components/ComparativeEvaluation";
 import {
 	BrowserRouter as Router,
 	Routes,
@@ -14,6 +15,7 @@ const navItems = [
 	{ to: "/", label: "CustomFlow", end: true },
 	{ to: "/upload", label: "ObjActSeq", end: false },
 	{ to: "/iterative", label: "SeqParallelo", end: false },
+	{ to: "/comparative", label: "Comparative Evaluation", end: false },
 ];
 
 function App() {
@@ -64,6 +66,7 @@ function App() {
 						<Route path="/upload" element={<CSV />} />
 						<Route path="/" element={<Chat />} />
 						<Route path="/iterative" element={<Iterative />} />
+						<Route path="/comparative" element={<ComparativeEvaluation />} />
 					</Routes>
 				</main>
 			</div>
