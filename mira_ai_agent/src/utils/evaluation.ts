@@ -28,7 +28,7 @@ export const OBJACTSEQ_COMPARISON_HISTORY_KEY =
 	"isaa_objactseq_comparison_history_v1";
 export const SEQPARALLELO_HISTORY_KEY = "isaa_seqparallelo_history_v1";
 const HISTORY_RESET_KEY = "isaa_history_reset_version";
-const HISTORY_RESET_VERSION = "2026-12-31-mentor-fresh-v3";
+const HISTORY_RESET_VERSION = "2027-01-02-fresh-reset-v4";
 
 /**
  * One-time automatic cleanup of legacy localStorage history across all 3 flows

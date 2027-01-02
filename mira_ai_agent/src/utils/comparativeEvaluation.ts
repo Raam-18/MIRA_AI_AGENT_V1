@@ -90,6 +90,8 @@ export interface CalculationVerificationRow {
 	module: ComparativeModuleId;
 	metric: string;
 	formula: string;
+	excelFormula?: string;
+	excelNumStyle?: "Num2" | "Pct2" | "Pct1" | "Pct0" | "Dec3";
 	inputValues: string;
 	calculatedResult: string;
 	calculatedNumeric: number | null;
@@ -508,8 +510,8 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 	];
 
 	// SeqParallo Reference Table — exact abbreviations preserved (NO invented expansions!).
-	// NOTE: Flags real conflict between uploaded reference image #4 (Parallel EA = 87.5%)
-	// and prompt text (Parallel EA = 100%).
+	// NOTE: Flags real conflict between provided SeqParallo comparative table image
+	// (Parallel EA = 87.5%) and consolidated specification text (Parallel EA = 100%).
 	const seqParallo: SeqParalloComparativeRow[] = [
 		{
 			id: "sp-1",
@@ -524,14 +526,14 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			parProposedResult: "100%",
 			parProposedNumeric: 100,
 			mainObservation:
-				"Both Sequential and Parallel modes report 100% on AS and DCR. Sequential and Parallel must be evaluated separately to isolate scheduling trade-offs; DCR expansion is not defined in the repository and requires confirmation from the original SeqParallo source DOCX.",
-			dimensionNote: "AS (Average Progress Score) vs. DCR (expansion not in project docs)",
+				"Both Sequential and Parallel modes report 100% on AS and DCR. Sequential and Parallel must be evaluated separately to isolate scheduling trade-offs; DCR expansion is not defined in repository documentation and requires confirmation from the original SeqParallo source DOCX.",
+			dimensionNote: "AS (Average Progress Score) vs. DCR (expansion not in repository documentation)",
 			validationStatus: "Source-reported",
 			validationDetail:
 				"Source-reported; underlying calculation not independently verified. Expansion of 'DCR' not found in repository documentation.",
 			dataOrigin: origin,
 			expansionStatus: "Not defined in reference",
-			sourceFile: "SeqParallo Reference Table (Image #4)",
+			sourceFile: "SeqParallo Comparative Table (provided source image)",
 		},
 		{
 			id: "sp-2",
@@ -546,14 +548,14 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			parProposedResult: "87.5%",
 			parProposedNumeric: 87.5,
 			mainObservation:
-				"Parallel execution increases completion speed (1.000 vs 0.667 op/min, +50% faster rate), while Parallel EA drops below Sequential (87.5% in reference image vs 100% Sequential). Speed and EA measure different constructs. CONFLICT DETECTED: Uploaded reference image shows Parallel EA = 87.5%, whereas prompt text listed 100% — requires manual review against the original SeqParallo DOCX.",
-			dimensionNote: "CS (op/min) vs. EA (%, expansion not in project docs)",
+				"Parallel execution increases completion speed (1.000 vs 0.667 op/min, +50% faster rate), while Parallel EA drops below Sequential (87.5% in source table vs 100% Sequential). Speed and EA measure different constructs. CONFLICT DETECTED: Provided SeqParallo source table reports Parallel EA = 87.5%, whereas consolidated specification text listed 100% — requires manual review against the original SeqParallo DOCX.",
+			dimensionNote: "CS (op/min) vs. EA (%, expansion not in repository documentation)",
 			validationStatus: "Conflicting source values",
 			validationDetail:
-				"Conflicting source values: Reference image #4 reports Parallel EA = 87.5%, while prompt text reports Parallel EA = 100%. Preserved image value (87.5%) and flagged for manual confirmation. Expansion of 'EA' not found in project docs.",
+				"Conflicting source values: SeqParallo source table reports Parallel EA = 87.5%, while specification text reports 100%. Preserved source table value (87.5%) and flagged for manual confirmation. Expansion of 'EA' not found in repository documentation.",
 			dataOrigin: origin,
 			expansionStatus: "Not defined in reference",
-			sourceFile: "SeqParallo Reference Table (Image #4) vs Prompt Text",
+			sourceFile: "SeqParallo Comparative Table vs. Specification Text",
 		},
 		{
 			id: "sp-3",
@@ -569,13 +571,13 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			parProposedNumeric: 87.5,
 			mainObservation:
 				"Both execution modes achieve 100% CR, yet Parallel STC (87.5%) is lower than Sequential STC (100%), indicating CR alone cannot distinguish mode-specific execution characteristics. STC expansion requires confirmation from the original SeqParallo document.",
-			dimensionNote: "CR (Task Completion Rate) vs. STC (expansion not in project docs)",
+			dimensionNote: "CR (Task Completion Rate) vs. STC (expansion not in repository documentation)",
 			validationStatus: "Source-reported",
 			validationDetail:
 				"Source-reported; underlying calculation not independently verified. Expansion of 'STC' not found in repository documentation.",
 			dataOrigin: origin,
 			expansionStatus: "Not defined in reference",
-			sourceFile: "SeqParallo Reference Table (Image #4)",
+			sourceFile: "SeqParallo Comparative Table (provided source image)",
 		},
 		{
 			id: "sp-4",
@@ -590,14 +592,14 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			parProposedResult: "90%",
 			parProposedNumeric: 90,
 			mainObservation:
-				"Parallel execution completes 4 minutes faster than Sequential (8 min vs 12 min, 33.3% time reduction), while Sequential records a higher ERR (95% vs 90%). Shows a speed-vs-reliability/quality trade-off requiring separate Sequential and Parallel reporting. ERR expansion is not defined in the repository.",
-			dimensionNote: "CT (Average Completion Time, min) vs. ERR (%, expansion not in project docs)",
+				"Parallel execution completes 4 minutes faster than Sequential (8 min vs 12 min, 33.3% time reduction), while Sequential records a higher ERR (95% vs 90%). Shows a speed-vs-reliability/quality trade-off requiring separate Sequential and Parallel reporting. ERR expansion is not defined in repository documentation.",
+			dimensionNote: "CT (Average Completion Time, min) vs. ERR (%, expansion not in repository documentation)",
 			validationStatus: "Source-reported",
 			validationDetail:
 				"Source-reported; underlying calculation not independently verified. Expansion of 'ERR' not found in repository documentation.",
 			dataOrigin: origin,
 			expansionStatus: "Not defined in reference",
-			sourceFile: "SeqParallo Reference Table (Image #4)",
+			sourceFile: "SeqParallo Comparative Table (provided source image)",
 		},
 		{
 			id: "sp-5",
@@ -613,26 +615,28 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			parProposedNumeric: 25,
 			mainObservation:
 				"No direct existing metric counterpart. Parallel mode reports double the RR of Sequential mode (25% vs 12.5%). RR expansion and underlying numerator/denominator require confirmation from the original SeqParallo source DOCX.",
-			dimensionNote: "No baseline equivalent vs. RR (expansion not in project docs)",
+			dimensionNote: "No baseline equivalent vs. RR (expansion not in repository documentation)",
 			validationStatus: "Requires manual review",
 			validationDetail:
 				"Source-reported; underlying calculation not independently verified. Expansion of 'RR' not found in repository documentation.",
 			dataOrigin: origin,
 			expansionStatus: "Not defined in reference",
-			sourceFile: "SeqParallo Reference Table (Image #4)",
+			sourceFile: "SeqParallo Comparative Table (provided source image)",
 		},
 	];
 
 	const verifications: CalculationVerificationRow[] = [
-		// CustomFlow verifications
+		// CustomFlow verifications (with live executable Excel formulas!)
 		{
 			id: "v-cf-as",
 			module: "CustomFlow",
 			metric: "AS – Average Progress Score",
 			formula: "SUM(P_i) / N",
+			excelFormula: "=AVERAGE(12.5,25,37.5,50,62.5,75,87.5,100)/100",
+			excelNumStyle: "Pct2",
 			inputValues: "(12.5 + 25 + 37.5 + 50 + 62.5 + 75 + 87.5 + 100) / 8",
 			calculatedResult: `${cfAsCalc.toFixed(2)}%`,
-			calculatedNumeric: cfAsCalc,
+			calculatedNumeric: cfAsCalc / 100,
 			referenceResult: "56.25%",
 			referenceNumeric: 56.25,
 			difference: "0.00",
@@ -645,6 +649,8 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "CustomFlow",
 			metric: "CS – Completion Speed",
 			formula: "Total instructions / Total time (min)",
+			excelFormula: "=8/4",
+			excelNumStyle: "Num2",
 			inputValues: "8 instructions / 4 minutes",
 			calculatedResult: `${cfCsCalc} inst/min`,
 			calculatedNumeric: cfCsCalc,
@@ -660,9 +666,11 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "CustomFlow",
 			metric: "CR – Task Completion Rate",
 			formula: "(Successful tasks / Total tasks) × 100",
+			excelFormula: "=8/10",
+			excelNumStyle: "Pct2",
 			inputValues: "(8 / 10) × 100",
 			calculatedResult: `${cfCr.calc}%`,
-			calculatedNumeric: cfCr.calc,
+			calculatedNumeric: (cfCr.calc ?? 0) / 100,
 			referenceResult: "80%",
 			referenceNumeric: 80,
 			difference: cfCr.diffText,
@@ -675,6 +683,8 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "CustomFlow",
 			metric: "CT – Average Completion Time",
 			formula: "Total completion time / Number of tasks",
+			excelFormula: "=SUM(20,22,18,25,21,19,23,20,22,20)/10",
+			excelNumStyle: "Num2",
 			inputValues: "210 min / 10 tasks",
 			calculatedResult: `${cfCtCalc} min`,
 			calculatedNumeric: cfCtCalc,
@@ -690,9 +700,11 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "CustomFlow",
 			metric: "IGA – Instruction Generation Accuracy",
 			formula: "(Correct instructions / Total instructions) × 100",
+			excelFormula: "=7/8",
+			excelNumStyle: "Pct2",
 			inputValues: "(7 / 8) × 100",
 			calculatedResult: `${(cfIga.calc ?? 0).toFixed(2)}%`,
-			calculatedNumeric: cfIga.calc,
+			calculatedNumeric: (cfIga.calc ?? 0) / 100,
 			referenceResult: "87.50%",
 			referenceNumeric: 87.5,
 			difference: cfIga.diffText,
@@ -705,9 +717,11 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "CustomFlow",
 			metric: "ICS – Instruction Consistency Score",
 			formula: "(Consistent instructions / Total instructions) × 100",
+			excelFormula: "=7/8",
+			excelNumStyle: "Pct2",
 			inputValues: "(7 / 8) × 100",
 			calculatedResult: `${(cfIcs.calc ?? 0).toFixed(2)}%`,
-			calculatedNumeric: cfIcs.calc,
+			calculatedNumeric: (cfIcs.calc ?? 0) / 100,
 			referenceResult: "87.50%",
 			referenceNumeric: 87.5,
 			difference: cfIcs.diffText,
@@ -720,9 +734,11 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "CustomFlow",
 			metric: "IDA-F1 – Instruction Dependency Accuracy",
 			formula: "P = TP/(TP+FP); R = TP/(TP+FN); F1 = 2×P×R/(P+R)",
+			excelFormula: "=2*(6/(6+1))*(6/(6+1))/((6/(6+1))+(6/(6+1)))",
+			excelNumStyle: "Pct2",
 			inputValues: "TP=6, FP=1, FN=1 → P=6/7 (0.8571), R=6/7 (0.8571)",
 			calculatedResult: `${(cfIda.calc ?? 0).toFixed(2)}%`,
-			calculatedNumeric: cfIda.calc,
+			calculatedNumeric: round2((cfIda.calc ?? 0) * 100) / 10000,
 			referenceResult: "85.71%",
 			referenceNumeric: 85.71,
 			difference: cfIda.diffText,
@@ -735,9 +751,11 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "CustomFlow",
 			metric: "ICR – Instruction Coverage Ratio",
 			formula: "(Covered activities / Total required) × 100",
+			excelFormula: "=7/8",
+			excelNumStyle: "Pct2",
 			inputValues: "(7 / 8) × 100",
 			calculatedResult: `${(cfIcr.calc ?? 0).toFixed(2)}%`,
-			calculatedNumeric: cfIcr.calc,
+			calculatedNumeric: (cfIcr.calc ?? 0) / 100,
 			referenceResult: "87.50%",
 			referenceNumeric: 87.5,
 			difference: cfIcr.diffText,
@@ -750,9 +768,11 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "CustomFlow",
 			metric: "RIS – Refinement Improvement Score",
 			formula: "[(Q_after − Q_before) / Q_before] × 100",
+			excelFormula: "=(90-70)/70",
+			excelNumStyle: "Pct2",
 			inputValues: "Q_before = 70, Q_after = 90 → (90 − 70) / 70 × 100",
 			calculatedResult: `${(cfRis.calc ?? 0).toFixed(2)}%`,
-			calculatedNumeric: cfRis.calc,
+			calculatedNumeric: round2((cfRis.calc ?? 0) * 100) / 10000,
 			referenceResult: "28.57% improvement",
 			referenceNumeric: 28.57,
 			difference: cfRis.diffText,
@@ -760,15 +780,17 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			dataOrigin: origin,
 			notes: "Relative improvement percentage — NOT a final quality score.",
 		},
-		// ObjActSeq verifications (existing + proposed)
+		// ObjActSeq verifications (existing + proposed, with live executable Excel formulas!)
 		{
 			id: "v-oa-as",
 			module: "ObjActSeq",
 			metric: "AS – Average Progress Score",
 			formula: "SUM(P_i) / N",
+			excelFormula: "=AVERAGE(12.5,25,37.5,50,62.5,75,87.5,100)/100",
+			excelNumStyle: "Pct2",
 			inputValues: "(12.5 + 25.0 + 37.5 + 50.0 + 62.5 + 75.0 + 87.5 + 100.0) / 8",
 			calculatedResult: `${oaAsCalc.toFixed(2)}%`,
-			calculatedNumeric: oaAsCalc,
+			calculatedNumeric: oaAsCalc / 100,
 			referenceResult: "56.25%",
 			referenceNumeric: 56.25,
 			difference: "0.00",
@@ -781,6 +803,8 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "ObjActSeq",
 			metric: "CS – Completion Speed",
 			formula: "Total operations / Total time (min)",
+			excelFormula: "=8/4",
+			excelNumStyle: "Num2",
 			inputValues: "8 operations / 4 minutes",
 			calculatedResult: `${oaCsCalc} op/min`,
 			calculatedNumeric: oaCsCalc,
@@ -796,9 +820,11 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "ObjActSeq",
 			metric: "CR – Task Completion Rate",
 			formula: "(Successful trials / Total trials) × 100",
+			excelFormula: "=8/10",
+			excelNumStyle: "Pct2",
 			inputValues: "(8 / 10) × 100",
 			calculatedResult: `${oaCr.calc}%`,
-			calculatedNumeric: oaCr.calc,
+			calculatedNumeric: (oaCr.calc ?? 0) / 100,
 			referenceResult: "80%",
 			referenceNumeric: 80,
 			difference: oaCr.diffText,
@@ -811,6 +837,8 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "ObjActSeq",
 			metric: "CT – Average Completion Time",
 			formula: "Total completion time / Number of trials",
+			excelFormula: "=SUM(20,22,18,25,21,19,23,20,22,20)/10",
+			excelNumStyle: "Num2",
 			inputValues: "210 min / 10 trials",
 			calculatedResult: `${oaCtCalc} min`,
 			calculatedNumeric: oaCtCalc,
@@ -826,9 +854,11 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "ObjActSeq",
 			metric: "AOBA – Action–Object Binding Accuracy",
 			formula: "(Correct bindings / Total evaluated bindings) × 100",
+			excelFormula: "=7/8",
+			excelNumStyle: "Pct2",
 			inputValues: "(7 / 8) × 100",
 			calculatedResult: `${(oaAoba.calc ?? 0).toFixed(2)}%`,
-			calculatedNumeric: oaAoba.calc,
+			calculatedNumeric: (oaAoba.calc ?? 0) / 100,
 			referenceResult: "87.5%",
 			referenceNumeric: 87.5,
 			difference: oaAoba.diffText,
@@ -841,9 +871,11 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "ObjActSeq",
 			metric: "STV – State Transition Validity",
 			formula: "(Valid transitions / Total evaluated transitions) × 100",
+			excelFormula: "=7/8",
+			excelNumStyle: "Pct2",
 			inputValues: "(7 / 8) × 100",
 			calculatedResult: `${(oaStv.calc ?? 0).toFixed(2)}%`,
-			calculatedNumeric: oaStv.calc,
+			calculatedNumeric: (oaStv.calc ?? 0) / 100,
 			referenceResult: "87.5%",
 			referenceNumeric: 87.5,
 			difference: oaStv.diffText,
@@ -856,9 +888,11 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "ObjActSeq",
 			metric: "PSR – Precondition Satisfaction Rate",
 			formula: "(Satisfied preconditions / Total evaluated actions) × 100",
+			excelFormula: "=7/8",
+			excelNumStyle: "Pct2",
 			inputValues: "(7 / 8) × 100",
 			calculatedResult: `${(oaPsr.calc ?? 0).toFixed(2)}%`,
-			calculatedNumeric: oaPsr.calc,
+			calculatedNumeric: (oaPsr.calc ?? 0) / 100,
 			referenceResult: "87.5%",
 			referenceNumeric: 87.5,
 			difference: oaPsr.diffText,
@@ -871,9 +905,11 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "ObjActSeq",
 			metric: "EDA-F1 – Execution Dependency Accuracy",
 			formula: "P = TP/(TP+FP); R = TP/(TP+FN); F1 = 2×P×R/(P+R)",
+			excelFormula: "=2*(6/(6+1))*(6/(6+1))/((6/(6+1))+(6/(6+1)))",
+			excelNumStyle: "Pct2",
 			inputValues: "TP=6, FP=1, FN=1 → P=6/7 (0.8571), R=6/7 (0.8571)",
 			calculatedResult: `${(oaEda.calc ?? 0).toFixed(2)}%`,
-			calculatedNumeric: oaEda.calc,
+			calculatedNumeric: round2((oaEda.calc ?? 0) * 100) / 10000,
 			referenceResult: "85.71%",
 			referenceNumeric: 85.71,
 			difference: oaEda.diffText,
@@ -886,9 +922,11 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "ObjActSeq",
 			metric: "SVR – Sequence Validity Rate",
 			formula: "(Valid sequences / Total generated sequences) × 100",
+			excelFormula: "=6/10",
+			excelNumStyle: "Pct2",
 			inputValues: "(6 / 10) × 100",
 			calculatedResult: `${(oaSvr.calc ?? 0).toFixed(2)}%`,
-			calculatedNumeric: oaSvr.calc,
+			calculatedNumeric: (oaSvr.calc ?? 0) / 100,
 			referenceResult: "60%",
 			referenceNumeric: 60,
 			difference: oaSvr.diffText,
@@ -902,8 +940,8 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "SeqParallo",
 			metric: "AS (Seq / Par)",
 			formula: "SUM(P_i) / N",
-			inputValues: "Per-task progress inputs not provided in uploaded image",
-			calculatedResult: "N/A (source-reported)",
+			inputValues: "Per-task progress inputs not provided in source table",
+			calculatedResult: "N/A (no inputs)",
 			calculatedNumeric: null,
 			referenceResult: "Seq: 100% | Par: 100%",
 			referenceNumeric: 100,
@@ -917,8 +955,8 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "SeqParallo",
 			metric: "CS (Seq / Par)",
 			formula: "Operations / Completion Time (min)",
-			inputValues: "Seq: 12 min (ops count not provided); Par: 8 min (ops count not provided)",
-			calculatedResult: "N/A (source-reported)",
+			inputValues: "Seq: 12 min (ops count omitted); Par: 8 min (ops count omitted)",
+			calculatedResult: "N/A (no inputs)",
 			calculatedNumeric: null,
 			referenceResult: "Seq: 0.667 op/min | Par: 1.000 op/min",
 			referenceNumeric: null,
@@ -932,8 +970,8 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "SeqParallo",
 			metric: "CR (Seq / Par)",
 			formula: "(Successful tasks / Total tasks) × 100",
-			inputValues: "Per-trial outcome counts not provided in uploaded image",
-			calculatedResult: "N/A (source-reported)",
+			inputValues: "Per-trial outcome counts not provided in source table",
+			calculatedResult: "N/A (no inputs)",
 			calculatedNumeric: null,
 			referenceResult: "Seq: 100% | Par: 100%",
 			referenceNumeric: 100,
@@ -947,8 +985,8 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "SeqParallo",
 			metric: "CT (Seq / Par)",
 			formula: "Total completion time / Number of successful tasks",
-			inputValues: "Individual trial durations not provided in uploaded image",
-			calculatedResult: "N/A (source-reported)",
+			inputValues: "Individual trial durations not provided in source table",
+			calculatedResult: "N/A (no inputs)",
 			calculatedNumeric: null,
 			referenceResult: "Seq: 12 min | Par: 8 min",
 			referenceNumeric: null,
@@ -962,75 +1000,75 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 			module: "SeqParallo",
 			metric: "DCR (Seq / Par)",
 			formula: "Not specified in reference",
-			inputValues: "Not provided in uploaded source",
-			calculatedResult: "N/A",
+			inputValues: "Not provided in source table",
+			calculatedResult: "N/A (no inputs)",
 			calculatedNumeric: null,
 			referenceResult: "Seq: 100% | Par: 100%",
 			referenceNumeric: 100,
 			difference: "N/A (no inputs)",
 			validationStatus: "Source-reported",
 			dataOrigin: origin,
-			notes: "Source-reported; underlying calculation not independently verified. Expansion of 'DCR' not in repo.",
+			notes: "Source-reported; underlying calculation not independently verified. Expansion of 'DCR' not in repository documentation.",
 		},
 		{
 			id: "v-sp-ea",
 			module: "SeqParallo",
 			metric: "EA (Parallel — CONFLICT)",
 			formula: "Not specified in reference",
-			inputValues: "Image #4 = 87.5% vs Prompt text = 100%",
+			inputValues: "Source table = 87.5% vs. Specification text = 100%",
 			calculatedResult: "Conflict",
 			calculatedNumeric: null,
-			referenceResult: "Image: 87.5% | Prompt: 100%",
+			referenceResult: "Table: 87.5% | Text: 100%",
 			referenceNumeric: 87.5,
 			difference: "-12.50",
 			validationStatus: "Conflicting source values",
 			dataOrigin: origin,
-			notes: "Uploaded SeqParallo reference image shows Parallel EA = 87.5%, whereas prompt text listed 100%. Requires manual review against the original SeqParallo DOCX.",
+			notes: "Provided SeqParallo source table reports Parallel EA = 87.5%, whereas consolidated specification text listed 100%. Requires manual review against the original SeqParallo DOCX.",
 		},
 		{
 			id: "v-sp-stc",
 			module: "SeqParallo",
 			metric: "STC (Seq / Par)",
 			formula: "Not specified in reference",
-			inputValues: "Not provided in uploaded source",
-			calculatedResult: "N/A",
+			inputValues: "Not provided in source table",
+			calculatedResult: "N/A (no inputs)",
 			calculatedNumeric: null,
 			referenceResult: "Seq: 100% | Par: 87.5%",
 			referenceNumeric: null,
 			difference: "N/A (no inputs)",
 			validationStatus: "Source-reported",
 			dataOrigin: origin,
-			notes: "Source-reported; underlying calculation not independently verified. Expansion of 'STC' not in repo.",
+			notes: "Source-reported; underlying calculation not independently verified. Expansion of 'STC' not in repository documentation.",
 		},
 		{
 			id: "v-sp-err",
 			module: "SeqParallo",
 			metric: "ERR (Seq / Par)",
 			formula: "Not specified in reference",
-			inputValues: "Not provided in uploaded source",
-			calculatedResult: "N/A",
+			inputValues: "Not provided in source table",
+			calculatedResult: "N/A (no inputs)",
 			calculatedNumeric: null,
 			referenceResult: "Seq: 95% | Par: 90%",
 			referenceNumeric: null,
 			difference: "N/A (no inputs)",
 			validationStatus: "Source-reported",
 			dataOrigin: origin,
-			notes: "Source-reported; underlying calculation not independently verified. Expansion of 'ERR' not in repo.",
+			notes: "Source-reported; underlying calculation not independently verified. Expansion of 'ERR' not in repository documentation.",
 		},
 		{
 			id: "v-sp-rr",
 			module: "SeqParallo",
 			metric: "RR (Seq / Par)",
 			formula: "Not specified in reference",
-			inputValues: "Not provided in uploaded source",
-			calculatedResult: "N/A",
+			inputValues: "Not provided in source table",
+			calculatedResult: "N/A (no inputs)",
 			calculatedNumeric: null,
 			referenceResult: "Seq: 12.5% | Par: 25%",
 			referenceNumeric: null,
 			difference: "N/A (no inputs)",
 			validationStatus: "Requires manual review",
 			dataOrigin: origin,
-			notes: "Source-reported; underlying calculation not independently verified. Expansion of 'RR' not in repo.",
+			notes: "Source-reported; underlying calculation not independently verified. Expansion of 'RR' not in repository documentation.",
 		},
 	];
 
@@ -1043,17 +1081,17 @@ export const getReferenceComparativeDataset = (): ComparativeDataset => {
 		seqParallo,
 		verifications,
 		conflicts: [
-			"SeqParallo — EA (Parallel): Reference screenshot #4 shows 87.5%, whereas the text prompt listed 100%. Both values are preserved; verify against the original SeqParallo DOCX.",
+			"SeqParallo — EA (Parallel): Provided SeqParallo source table reports 87.5%, whereas consolidated specification text listed 100%. Both values are preserved; verify against the original SeqParallo DOCX.",
 		],
 		warnings: [
-			"All reference values above are illustrative worked-example values, NOT empirical experimental findings.",
-			"SeqParallo abbreviations (DCR, EA, STC, ERR, RR) have no formal expansions in the repository documentation — preserved verbatim without invented expansions.",
-			"Metrics in the same table row often measure different constructs (e.g., CS in op/min vs. ICS in %, CT in min vs. ICR in %). Do not compare percentages across constructs as a simple ranking.",
+			"All reference values below are illustrative worked-example values, NOT empirical experimental findings. Exact published decimal precision is preserved in source tables (e.g., ObjActSeq 87.5% / 60% vs. 2-decimal Calculation Verification outputs 87.50% / 60.00%).",
+			"SeqParallo abbreviations (DCR, EA, STC, ERR, RR) have no formal expansions in repository documentation — preserved verbatim without invented expansions.",
+			"Metrics in the same table row often measure different constructs (e.g., CS in op/min vs. ICS in %, CT in min vs. ICR in %). Reference examples use minute-based units (per PDFs), whereas live MIRA runs measure seconds. Do not compare percentages across constructs as a simple ranking.",
 		],
 		sourceFiles: [
-			"CustomFlow_Comparative_Evaluation_final.docx (PDF reference)",
-			"ObjActSeq_Comparative_Evaluation_Tomato_Noodle_Stir_Fry.docx (PDF reference)",
-			"SeqParallo Reference Table (Image #4)",
+			"CustomFlow_Comparative_Evaluation_final.docx",
+			"ObjActSeq_Comparative_Evaluation_Tomato_Noodle_Stir_Fry.docx",
+			"SeqParallo Comparative Table (provided source image)",
 		],
 	};
 };
@@ -2786,6 +2824,140 @@ ${freezeAndFilterOptions(3, headers.length, Math.max(1, rows.length))}
  </Worksheet>`;
 };
 
+const cFormulaNum = (
+	formula: string,
+	cachedVal: number | null,
+	style = "Num2"
+) =>
+	typeof cachedVal === "number" && Number.isFinite(cachedVal)
+		? `<Cell ss:StyleID="${style}" ss:Formula="${xmlEscape(formula)}"><Data ss:Type="Number">${cachedVal}</Data></Cell>`
+		: cStr("—", "Center");
+
+const buildWorkedExampleDataSheet = (): string => {
+	const widths = [115, 225, 195, 185, 155, 165];
+	const row5 = (cells: string[], h = 21) => `<Row ss:Height="${h}">${cells.join("")}</Row>`;
+	const tblHdr = (titles: string[]) =>
+		`<Row ss:Height="24">${titles
+			.map((t) => `<Cell ss:StyleID="Header"><Data ss:Type="String">${xmlEscape(t)}</Data></Cell>`)
+			.join("")}</Row>`;
+
+	// CustomFlow & ObjActSeq shared raw progress scores (Table 2 / Section 3.1)
+	const progressRows = [
+		[1, 12.5], [2, 25.0], [3, 37.5], [4, 50.0],
+		[5, 62.5], [6, 75.0], [7, 87.5], [8, 100.0],
+	];
+	// CustomFlow & ObjActSeq shared trial completion times (Table 3 / Section 3.4)
+	const timeRows = [
+		[1, 20], [2, 22], [3, 18], [4, 25], [5, 21],
+		[6, 19], [7, 23], [8, 20], [9, 22], [10, 20],
+	];
+	// ObjActSeq Table 4: AOBA
+	const aobaRows = [
+		["Wash", "Noodles", "Noodles", "Correct"],
+		["Cook", "Noodles", "Noodles", "Correct"],
+		["Wash", "Tomato", "Tomato", "Correct"],
+		["Chop", "Tomato", "Tomato", "Correct"],
+		["Fry", "Tomato", "Tomato", "Correct"],
+		["Combine", "Noodles and tomato", "Noodles and tomato", "Correct"],
+		["Stir-fry", "Combined ingredients", "Combined ingredients", "Correct"],
+		["Serve", "Prepared stir-fry", "Noodles", "Incorrect"],
+	];
+	// ObjActSeq Table 5: STV
+	const stvRows = [
+		["Wash noodles", "Unwashed", "Washed", "Washed", "Valid"],
+		["Cook noodles", "Washed", "Cooked", "Cooked", "Valid"],
+		["Wash tomato", "Unwashed", "Washed", "Washed", "Valid"],
+		["Chop tomato", "Washed", "Chopped", "Chopped", "Valid"],
+		["Fry tomato", "Chopped", "Fried", "Fried", "Valid"],
+		["Combine", "Cooked and fried", "Combined", "Combined", "Valid"],
+		["Stir-fry", "Combined", "Stir-fried", "Stir-fried", "Valid"],
+		["Serve", "Stir-fried", "Served", "Cooked", "Invalid"],
+	];
+	// ObjActSeq Table 6: PSR
+	const psrRows = [
+		["Wash noodles", "Noodles available", "Available", "Satisfied"],
+		["Cook noodles", "Washed noodles, water, pot", "Available", "Satisfied"],
+		["Wash tomato", "Tomato available", "Available", "Satisfied"],
+		["Chop tomato", "Washed tomato, knife", "Available", "Satisfied"],
+		["Fry tomato", "Chopped tomato, oil, frying pan", "Frying pan missing", "Unsatisfied"],
+		["Combine", "Cooked noodles, fried tomatoes", "Available", "Satisfied"],
+		["Stir-fry", "Combined ingredients, pan", "Available", "Satisfied"],
+		["Serve", "Stir-fried dish, serving dish", "Available", "Satisfied"],
+	];
+	// ObjActSeq Table 8: SVR
+	const svrRows = [
+		["S1", "All actions follow valid dependencies", "Valid"],
+		["S2", "Noodles and tomatoes prepared independently", "Valid"],
+		["S3", "Frying occurs before chopping", "Invalid"],
+		["S4", "Both ingredients combine after preparation", "Valid"],
+		["S5", "Uncooked noodles are combined", "Invalid"],
+		["S6", "All object states are valid", "Valid"],
+		["S7", "All prerequisites are satisfied", "Valid"],
+		["S8", "Serving occurs before combining", "Invalid"],
+		["S9", "Correct action–object relationships", "Valid"],
+		["S10", "Required object is unavailable", "Invalid"],
+	];
+
+	return ` <Worksheet ss:Name="Worked_Example_Data">
+  <Table>
+   ${colWidthXml(widths)}
+   ${cMerged("RAW WORKED-EXAMPLE DATA TABLES & LIVE EXCEL FORMULAS (CUSTOMFLOW + OBJACTSEQ + SEQPARALLO)", 6, "Title", 30)}
+   ${cMerged("NOTE: Illustrative worked-example inputs from the provided PDFs — NOT empirical findings. All TOTAL / AVERAGE / COUNTIF / % cells execute live Excel formulas.", 6, "Subtitle", 24)}
+
+   ${cMerged("1. Progress Scores (CustomFlow §3.1 & ObjActSeq Table 2) — Live AS = AVERAGE()", 6, "Subtitle", 22)}
+   ${tblHdr(["Operations", "Progress Score (%)", "Check Formula", "Result", "Unit", "Source"])}
+   ${progressRows.map(([op, pct]) => row5([cNum(op, "NumInt"), cNum(pct, "Num2"), cStr("—", "Center"), cStr("—", "Center"), cStr("%", "Center"), cStr("Worked Example PDF", "Center")])).join("\n   ")}
+   ${row5([cStr("AS Result", "Header"), cFormulaNum("=AVERAGE(R[-8]C:R[-1]C)", 56.25, "Num2"), cStr("=AVERAGE(B5:B12)", "Center"), cFormulaNum("=AVERAGE(R[-8]C[-2]:R[-1]C[-2])/100", 0.5625, "Pct2"), cStr("%", "Center"), cStr("Verified", "StatusVerified")], 23)}
+
+   ${cMerged("", 6, "Data", 10)}
+   ${cMerged("2. Trial Completion Times in Minutes (CustomFlow §3.4 & ObjActSeq Table 3) — Live SUM() & CT = AVERAGE()", 6, "Subtitle", 22)}
+   ${tblHdr(["Task / Trial #", "Time (minutes)", "Check Formula", "Result", "Unit", "Source"])}
+   ${timeRows.map(([t, mins]) => row5([cNum(t, "NumInt"), cNum(mins, "NumInt"), cStr("—", "Center"), cStr("—", "Center"), cStr("minutes", "Center"), cStr("Worked Example PDF", "Center")])).join("\n   ")}
+   ${row5([cStr("Total Time", "Header"), cFormulaNum("=SUM(R[-10]C:R[-1]C)", 210, "NumInt"), cStr("=SUM(B17:B26)", "Center"), cFormulaNum("=SUM(R[-10]C[-2]:R[-1]C[-2])", 210, "NumInt"), cStr("minutes", "Center"), cStr("Verified", "StatusVerified")], 23)}
+   ${row5([cStr("CT (Average)", "Header"), cFormulaNum("=AVERAGE(R[-11]C:R[-2]C)", 21, "Num2"), cStr("=AVERAGE(B17:B26)", "Center"), cFormulaNum("=AVERAGE(R[-11]C[-2]:R[-2]C[-2])", 21, "Num2"), cStr("minutes", "Center"), cStr("Verified", "StatusVerified")], 23)}
+
+   ${cMerged("", 6, "Data", 10)}
+   ${cMerged("3. ObjActSeq Table 4 — AOBA (Action–Object Binding Accuracy) — Live COUNTIF()", 6, "Subtitle", 22)}
+   ${tblHdr(["Action", "Expected Object", "Generated Object", "Result", "Check", "Notes"])}
+   ${aobaRows.map(([a, e, g, r]) => row5([cStr(a), cStr(e), cStr(g), cStr(r, r === "Correct" ? "StatusVerified" : "StatusConflict"), cStr("—", "Center"), cStr(r === "Incorrect" ? "Wrong object bound" : "Valid", "Center")])).join("\n   ")}
+   ${row5([cStr("AOBA Result", "Header"), cStr("Correct Count", "Center"), cFormulaNum('=COUNTIF(R[-8]C[1]:R[-1]C[1],"Correct")', 7, "NumInt"), cFormulaNum('=COUNTIF(R[-8]C:R[-1]C,"Correct")/COUNTA(R[-8]C:R[-1]C)', 0.875, "Pct2"), cStr("7 / 8", "Center"), cStr("Verified", "StatusVerified")], 23)}
+
+   ${cMerged("", 6, "Data", 10)}
+   ${cMerged("4. ObjActSeq Table 5 — STV (State Transition Validity) — Live COUNTIF()", 6, "Subtitle", 22)}
+   ${tblHdr(["Action", "Initial State", "Expected State", "Generated State", "Result", "Notes"])}
+   ${stvRows.map(([a, init, exp, gen, r]) => row5([cStr(a), cStr(init), cStr(exp), cStr(gen), cStr(r, r === "Valid" ? "StatusVerified" : "StatusConflict"), cStr(r === "Invalid" ? "Expected 'Served', got 'Cooked'" : "Valid", "Center")])).join("\n   ")}
+   ${row5([cStr("STV Result", "Header"), cStr("Valid Count", "Center"), cFormulaNum('=COUNTIF(R[-8]C[2]:R[-1]C[2],"Valid")', 7, "NumInt"), cStr("7 / 8", "Center"), cFormulaNum('=COUNTIF(R[-8]C:R[-1]C,"Valid")/COUNTA(R[-8]C:R[-1]C)', 0.875, "Pct2"), cStr("Verified", "StatusVerified")], 23)}
+
+   ${cMerged("", 6, "Data", 10)}
+   ${cMerged("5. ObjActSeq Table 6 — PSR (Precondition Satisfaction Rate) — Live COUNTIF()", 6, "Subtitle", 22)}
+   ${tblHdr(["Action", "Required Precondition", "Available Condition", "Result", "Check", "Notes"])}
+   ${psrRows.map(([a, req, avail, r]) => row5([cStr(a), cStr(req), cStr(avail), cStr(r, r === "Satisfied" ? "StatusVerified" : "StatusConflict"), cStr("—", "Center"), cStr(r === "Unsatisfied" ? "Frying pan missing" : "Ready", "Center")])).join("\n   ")}
+   ${row5([cStr("PSR Result", "Header"), cStr("Satisfied Count", "Center"), cFormulaNum('=COUNTIF(R[-8]C[1]:R[-1]C[1],"Satisfied")', 7, "NumInt"), cFormulaNum('=COUNTIF(R[-8]C:R[-1]C,"Satisfied")/COUNTA(R[-8]C:R[-1]C)', 0.875, "Pct2"), cStr("7 / 8", "Center"), cStr("Verified", "StatusVerified")], 23)}
+
+   ${cMerged("", 6, "Data", 10)}
+   ${cMerged("6. ObjActSeq Table 8 — SVR (Sequence Validity Rate) — Live COUNTIF()", 6, "Subtitle", 22)}
+   ${tblHdr(["Sequence", "Generated Sequence Condition", "Evaluation", "Check", "Unit", "Notes"])}
+   ${svrRows.map(([seq, cond, ev]) => row5([cStr(seq, "Center"), cStr(cond), cStr(ev, ev === "Valid" ? "StatusVerified" : "StatusConflict"), cStr("—", "Center"), cStr("sequence", "Center"), cStr(ev === "Invalid" ? "Constraint violation" : "All constraints met", "Center")])).join("\n   ")}
+   ${row5([cStr("SVR Result", "Header"), cFormulaNum('=COUNTIF(R[-10]C[1]:R[-1]C[1],"Valid")', 6, "NumInt"), cFormulaNum('=COUNTIF(R[-10]C:R[-1]C,"Valid")/COUNTA(R[-10]C:R[-1]C)', 0.6, "Pct2"), cStr("6 / 10", "Center"), cStr("%", "Center"), cStr("Verified", "StatusVerified")], 23)}
+
+   ${cMerged("", 6, "Data", 10)}
+   ${cMerged("7. Dependency F1 (IDA-F1 & EDA-F1), RIS, and SeqParallo Differential Formulas (Live Excel Execution)", 6, "Subtitle", 22)}
+   ${tblHdr(["Metric", "Parameter 1", "Parameter 2", "Parameter 3", "Live Formula Result", "Note"])}
+   ${row5([cStr("IDA-F1 / EDA-F1"), cStr("TP = 6", "Center"), cStr("FP = 1", "Center"), cStr("FN = 1", "Center"), cFormulaNum("=2*(6/(6+1))*(6/(6+1))/((6/(6+1))+(6/(6+1)))", 0.8571, "Pct2"), cStr("P=0.8571, R=0.8571", "Center")], 23)}
+   ${row5([cStr("CustomFlow RIS"), cStr("Q_before = 70", "Center"), cStr("Q_after = 90", "Center"), cStr("Delta = +20", "Center"), cFormulaNum("=(90-70)/70", 0.2857, "Pct2"), cStr("Relative improvement %", "Center")], 23)}
+   ${row5([cStr("SeqParallo CT Reduction"), cStr("Seq = 12 min", "Center"), cStr("Par = 8 min", "Center"), cStr("Saved = 4 min", "Center"), cFormulaNum("=(12-8)/12", 0.3333, "Pct2"), cStr("Source-reported inputs", "Center")], 23)}
+   ${row5([cStr("SeqParallo CS Speedup"), cStr("Seq = 0.667", "Center"), cStr("Par = 1.000", "Center"), cStr("Rate ratio", "Center"), cFormulaNum("=1/0.667", 1.4993, "Num2"), cStr("1.50x faster (Parallel)", "Center")], 23)}
+  </Table>
+  <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">
+   <FreezePanes/>
+   <FrozenNoSplit/>
+   <SplitHorizontal>2</SplitHorizontal>
+   <TopRowBottomPane>2</TopRowBottomPane>
+   <ActivePane>2</ActivePane>
+  </WorksheetOptions>
+ </Worksheet>`;
+};
+
 export const generateConsolidatedComparisonWorkbookXml = (
 	dataset: ComparativeDataset
 ): string => {
@@ -2917,7 +3089,9 @@ export const generateConsolidatedComparisonWorkbookXml = (
 							cStr(v.metric, s),
 							cStr(v.formula, s),
 							cStr(v.inputValues, s),
-							cSmartResult(v.calculatedResult),
+							v.excelFormula
+								? cFormulaNum(v.excelFormula, v.calculatedNumeric, v.excelNumStyle || "Num2")
+								: cSmartResult(v.calculatedResult),
 							cSmartResult(v.referenceResult),
 							cSmartResult(v.difference),
 							cStr(v.validationStatus, statusStyleId(v.validationStatus)),
@@ -2973,9 +3147,27 @@ ${freezeAndFilterOptions(3, sumHeaders.length, summaryRows.length)}
    ${cMerged("Deterministic formula validation across reported reference/extracted values. Unverified values are explicitly flagged.", verHeaders.length, "Subtitle", 22)}
    ${cHeaders(verHeaders)}
    ${verBodyRows}
+   ${cMerged(
+			`AUDIT SUMMARY: Total = ${dataset.verifications.length} | Verified = ${
+				dataset.verifications.filter((v) => v.validationStatus === "Verified").length
+			} | Source-reported = ${
+				dataset.verifications.filter((v) => v.validationStatus === "Source-reported").length
+			} | Rounding diff = ${
+				dataset.verifications.filter((v) => v.validationStatus === "Rounding difference").length
+			} | Conflicts = ${
+				dataset.verifications.filter((v) => v.validationStatus === "Conflicting source values").length
+			} | Manual review = ${
+				dataset.verifications.filter((v) => v.validationStatus === "Requires manual review").length
+			} | Missing = ${
+				dataset.verifications.filter((v) => v.validationStatus === "Missing data").length
+			}`,
+			verHeaders.length,
+			"Subtitle",
+			24
+		)}
   </Table>
 ${freezeAndFilterOptions(3, verHeaders.length, Math.max(1, dataset.verifications.length))}
- </Worksheet>
+ </Worksheet>${dataset.dataOrigin === "Illustrative worked example" ? `\n${buildWorkedExampleDataSheet()}` : ""}
 </Workbook>`;
 };
 
@@ -3077,7 +3269,7 @@ export const generateComparativeReportHtml = (dataset: ComparativeDataset): stri
 				.join("")}
     </tbody>
   </table>
-  <h2>4. Consolidated Summary</h2>
+  <h2>4. Consolidated Summary Across All Modules</h2>
   <table>
     <thead><tr><th>Module</th><th>Existing</th><th>Proposed</th><th>Evaluation Dimensions</th><th>Key Research Contribution</th><th>Status</th></tr></thead>
     <tbody>
@@ -3092,7 +3284,7 @@ export const generateComparativeReportHtml = (dataset: ComparativeDataset): stri
 				.join("")}
     </tbody>
   </table>
-  <h2>5. Calculation Verification</h2>
+  <h2>5. Calculation Verification Audit</h2>
   <table>
     <thead><tr><th>Module</th><th>Metric</th><th>Formula</th><th>Inputs</th><th>Calculated</th><th>Reference</th><th>Diff</th><th>Status</th></tr></thead>
     <tbody>

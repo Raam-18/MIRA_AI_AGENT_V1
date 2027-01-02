@@ -70,17 +70,84 @@ const ComparativeEvaluation: React.FC = () => {
 	const [isParsing, setIsParsing] = useState(false);
 	const [uploadError, setUploadError] = useState<string | null>(null);
 	const [showReportModal, setShowReportModal] = useState(false);
+	const [eaResolution, setEaResolution] = useState<"unresolved" | "87.5" | "100">("unresolved");
 	const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+	const effectiveDataset = useMemo<ComparativeDataset>(() => {
+		if (sourceMode !== "reference" || eaResolution === "unresolved") return dataset;
+		const chosen = eaResolution === "87.5" ? "87.5%" : "100%";
+		const chosenNum = eaResolution === "87.5" ? 87.5 : 100;
+		const otherLabel = eaResolution === "87.5" ? "specification text (100%)" : "source table (87.5%)";
+		return {
+			...dataset,
+			seqParallo: dataset.seqParallo.map((r) =>
+				r.id === "sp-2"
+					? {
+							...r,
+							parProposedResult: chosen,
+							parProposedNumeric: chosenNum,
+							validationStatus: "Requires manual review",
+							validationDetail: `Researcher selected ${chosen} (alternative value preserved from ${otherLabel}). Confirm against original SeqParallo DOCX.`,
+							mainObservation: `Parallel execution increases completion speed (1.000 vs 0.667 op/min, +50% faster rate). Selected Parallel EA = ${chosen}; alternate source reported ${otherLabel}. Confirm against original SeqParallo DOCX.`,
+					  }
+					: r
+			),
+			verifications: dataset.verifications.map((v) =>
+				v.id === "v-sp-ea"
+					? {
+							...v,
+							calculatedResult: chosen,
+							calculatedNumeric: chosenNum,
+							validationStatus: "Requires manual review",
+							notes: `Resolved provisionally by user to ${chosen} (alternate preserved: ${otherLabel}). Confirm against original SeqParallo DOCX.`,
+					  }
+					: v
+			),
+			conflicts: [],
+			warnings: [
+				...dataset.warnings,
+				`SeqParallo Parallel EA provisionally set to ${chosen}; alternate value preserved from ${otherLabel}.`,
+			],
+		};
+	}, [dataset, sourceMode, eaResolution]);
+
 	const summaryRows = useMemo(
-		() => buildConsolidatedSummaryRows(dataset),
-		[dataset]
+		() => buildConsolidatedSummaryRows(effectiveDataset),
+		[effectiveDataset]
 	);
 
 	const reportHtml = useMemo(
-		() => generateComparativeReportHtml(dataset),
-		[dataset]
+		() => generateComparativeReportHtml(effectiveDataset),
+		[effectiveDataset]
 	);
+
+	const filteredVerifications = useMemo(
+		() =>
+			moduleFilter === "ALL"
+				? effectiveDataset.verifications
+				: effectiveDataset.verifications.filter((v) => v.module === moduleFilter),
+		[effectiveDataset.verifications, moduleFilter]
+	);
+
+	const auditCounts = useMemo(() => {
+		const vs = effectiveDataset.verifications;
+		return {
+			totalComparisons:
+				effectiveDataset.customFlow.length +
+				effectiveDataset.objActSeq.length +
+				effectiveDataset.seqParallo.length,
+			verified: vs.filter((v) => v.validationStatus === "Verified").length,
+			sourceReported: vs.filter((v) => v.validationStatus === "Source-reported").length,
+			reviewOrMissing: vs.filter(
+				(v) =>
+					v.validationStatus === "Requires manual review" ||
+					v.validationStatus === "Rounding difference" ||
+					v.validationStatus === "Missing data"
+			).length,
+			conflicts: effectiveDataset.conflicts.length,
+			totalChecks: vs.length,
+		};
+	}, [effectiveDataset]);
 
 	const handleSwitchSource = (mode: SourceMode) => {
 		setSourceMode(mode);
@@ -192,47 +259,91 @@ const ComparativeEvaluation: React.FC = () => {
 								</h2>
 								<span
 									className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${
-										dataset.dataOrigin === "Illustrative worked example"
+										effectiveDataset.dataOrigin === "Illustrative worked example"
 											? "bg-amber-50 text-amber-800 border-amber-300"
 											: "bg-emerald-50 text-emerald-800 border-emerald-300"
 									}`}
 								>
-									{dataset.dataOrigin}
+									{effectiveDataset.dataOrigin}
 								</span>
 							</div>
 							<p className="text-xs sm:text-sm text-slate-600">
 								Comparative Evaluation across <strong>CustomFlow</strong>,{" "}
 								<strong>ObjActSeq</strong>, and <strong>SeqParallo</strong> with
 								deterministic calculation verification, conflict detection, and
-								5-sheet Excel export.
+								formula-verified Excel export.
 							</p>
 						</div>
 
-						<div className="flex flex-wrap items-center gap-2">
+						<div className="flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0">
 							<button
 								type="button"
-								onClick={() => downloadConsolidatedComparisonWorkbook(dataset)}
-								className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-colors"
+								onClick={() => downloadConsolidatedComparisonWorkbook(effectiveDataset)}
+								className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-colors whitespace-nowrap shrink-0"
 							>
 								<FileSpreadsheet className="w-4 h-4" />
-								Download 5-Sheet Excel
+								{effectiveDataset.dataOrigin === "Illustrative worked example"
+									? "Download Excel (6 Sheets)"
+									: "Download 5-Sheet Excel"}
 							</button>
 							<button
 								type="button"
 								onClick={() => setShowReportModal(true)}
-								className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
+								className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors whitespace-nowrap shrink-0"
 							>
 								<Eye className="w-4 h-4" />
 								Research Report
 							</button>
 							<button
 								type="button"
-								onClick={() => downloadComparativeReportHtml(dataset)}
-								className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 transition-colors"
+								onClick={() => downloadComparativeReportHtml(effectiveDataset)}
+								className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 transition-colors whitespace-nowrap shrink-0"
 							>
 								<FileText className="w-4 h-4" />
 								Download Report
 							</button>
+						</div>
+					</div>
+
+					{/* Compact Data Health KPI Strip */}
+					<div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+						<div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2">
+							<div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Comparisons</div>
+							<div className="text-lg font-bold text-slate-900 tabular-nums">{auditCounts.totalComparisons}</div>
+						</div>
+						<div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2">
+							<div className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wide">Verified Checks</div>
+							<div className="text-lg font-bold text-emerald-800 tabular-nums">
+								{auditCounts.verified} / {auditCounts.totalChecks}
+							</div>
+						</div>
+						<div className="rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2">
+							<div className="text-[11px] font-semibold text-blue-700 uppercase tracking-wide">Source-Reported</div>
+							<div className="text-lg font-bold text-blue-900 tabular-nums">{auditCounts.sourceReported}</div>
+						</div>
+						<div
+							className={`rounded-xl border px-3.5 py-2 ${
+								auditCounts.conflicts > 0
+									? "border-rose-300 bg-rose-50"
+									: "border-amber-200 bg-amber-50/70"
+							}`}
+						>
+							<div
+								className={`text-[11px] font-semibold uppercase tracking-wide ${
+									auditCounts.conflicts > 0 ? "text-rose-700" : "text-amber-700"
+								}`}
+							>
+								{auditCounts.conflicts > 0 ? "Conflicts / Review" : "Manual Review"}
+							</div>
+							<div
+								className={`text-lg font-bold tabular-nums ${
+									auditCounts.conflicts > 0 ? "text-rose-800" : "text-amber-800"
+								}`}
+							>
+								{auditCounts.conflicts > 0
+									? `${auditCounts.conflicts} conflict${auditCounts.conflicts > 1 ? "s" : ""} · ${auditCounts.reviewOrMissing} review`
+									: auditCounts.reviewOrMissing}
+							</div>
 						</div>
 					</div>
 
@@ -429,27 +540,74 @@ const ComparativeEvaluation: React.FC = () => {
 				</div>
 
 				{/* Conflicts & Scientific Integrity Notices */}
-				{dataset.conflicts.length > 0 && (
-					<div className="bg-rose-50 border border-rose-300 rounded-xl p-4 space-y-1.5">
-						<div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-rose-900">
-							<AlertTriangle className="w-4 h-4 text-rose-600" />
-							Conflicting Source Values Detected — Manual Review Required
+				{(effectiveDataset.conflicts.length > 0 || (sourceMode === "reference" && eaResolution !== "unresolved")) && (
+					<div className="bg-rose-50 border border-rose-300 rounded-xl p-4 space-y-2.5">
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-rose-900">
+								<AlertTriangle className="w-4 h-4 text-rose-600" />
+								{effectiveDataset.conflicts.length > 0
+									? "Conflicting Source Values Detected — Manual Review Required"
+									: "SeqParallo Parallel EA Conflict — Provisional Selection Active"}
+							</div>
+							{sourceMode === "reference" && (
+								<div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+									<span className="font-semibold text-rose-800">Select value:</span>
+									<button
+										type="button"
+										onClick={() => setEaResolution("unresolved")}
+										className={`px-2 py-0.5 rounded border font-semibold ${
+											eaResolution === "unresolved"
+												? "bg-rose-700 text-white border-rose-700"
+												: "bg-white text-rose-800 border-rose-300 hover:bg-rose-100"
+										}`}
+									>
+										Keep Conflict
+									</button>
+									<button
+										type="button"
+										onClick={() => setEaResolution("87.5")}
+										className={`px-2 py-0.5 rounded border font-semibold ${
+											eaResolution === "87.5"
+												? "bg-amber-600 text-white border-amber-600"
+												: "bg-white text-amber-800 border-amber-300 hover:bg-amber-50"
+										}`}
+									>
+										Source Table (87.5%)
+									</button>
+									<button
+										type="button"
+										onClick={() => setEaResolution("100")}
+										className={`px-2 py-0.5 rounded border font-semibold ${
+											eaResolution === "100"
+												? "bg-amber-600 text-white border-amber-600"
+												: "bg-white text-amber-800 border-amber-300 hover:bg-amber-50"
+										}`}
+									>
+										Spec Text (100%)
+									</button>
+								</div>
+							)}
 						</div>
-						{dataset.conflicts.map((c, i) => (
+						{effectiveDataset.conflicts.map((c, i) => (
 							<p key={i} className="text-xs text-rose-800 pl-6">
 								• {c}
 							</p>
 						))}
+						{sourceMode === "reference" && eaResolution !== "unresolved" && (
+							<p className="text-xs text-amber-900 pl-6">
+								• Both original values (87.5% source table and 100% specification text) remain recorded in the audit notes and Excel export. Confirm against the original SeqParallo DOCX before final publication.
+							</p>
+						)}
 					</div>
 				)}
 
-				{dataset.warnings.length > 0 && (
+				{effectiveDataset.warnings.length > 0 && (
 					<div className="bg-blue-50/80 border border-blue-200 rounded-xl p-4 space-y-1">
 						<div className="flex items-center gap-2 text-xs font-bold text-blue-900">
 							<Info className="w-4 h-4 text-blue-600" />
 							Data Integrity &amp; Interpretation Notes
 						</div>
-						{dataset.warnings.map((w, i) => (
+						{effectiveDataset.warnings.map((w, i) => (
 							<p key={i} className="text-xs text-blue-800 pl-6">
 								• {w}
 							</p>
@@ -472,23 +630,23 @@ const ComparativeEvaluation: React.FC = () => {
 							<table className="w-full text-xs sm:text-sm border-collapse">
 								<thead className="bg-slate-100 text-slate-700 text-[11px] uppercase tracking-wider border-b border-slate-200">
 									<tr>
-										<th className="px-4 py-2.5 text-left">Existing Metric</th>
-										<th className="px-4 py-2.5 text-left">Existing Result</th>
-										<th className="px-4 py-2.5 text-left">Proposed Metric</th>
-										<th className="px-4 py-2.5 text-left">Proposed Result</th>
-										<th className="px-4 py-2.5 text-left">Validation</th>
+										<th className="px-4 py-2.5 text-left whitespace-nowrap">Existing Metric</th>
+										<th className="px-4 py-2.5 text-left whitespace-nowrap">Existing Result</th>
+										<th className="px-4 py-2.5 text-left whitespace-nowrap">Proposed Metric</th>
+										<th className="px-4 py-2.5 text-left whitespace-nowrap">Proposed Result</th>
+										<th className="px-4 py-2.5 text-left whitespace-nowrap">Validation</th>
 										<th className="px-4 py-2.5 text-left">Main Observation</th>
 									</tr>
 								</thead>
 								<tbody className="divide-y divide-slate-100">
-									{dataset.customFlow.length === 0 ? (
+									{effectiveDataset.customFlow.length === 0 ? (
 										<tr>
 											<td colSpan={6} className="px-4 py-6 text-center text-xs text-slate-500">
 												No CustomFlow comparison rows in the current source. Run a CustomFlow task, upload a CustomFlow DOCX/XLSX/CSV, or switch to Reference Worked Examples.
 											</td>
 										</tr>
 									) : (
-										dataset.customFlow.map((r) => (
+										effectiveDataset.customFlow.map((r) => (
 											<tr key={r.id} className="hover:bg-blue-50/40 align-top">
 												<td className="px-4 py-3 font-semibold text-slate-900 whitespace-nowrap">
 													{r.existingMetric}
@@ -543,23 +701,23 @@ const ComparativeEvaluation: React.FC = () => {
 							<table className="w-full text-xs sm:text-sm border-collapse">
 								<thead className="bg-slate-100 text-slate-700 text-[11px] uppercase tracking-wider border-b border-slate-200">
 									<tr>
-										<th className="px-4 py-2.5 text-left">Existing Metric</th>
-										<th className="px-4 py-2.5 text-left">Existing Result</th>
-										<th className="px-4 py-2.5 text-left">Proposed Metric</th>
-										<th className="px-4 py-2.5 text-left">Proposed Result</th>
-										<th className="px-4 py-2.5 text-left">Validation</th>
+										<th className="px-4 py-2.5 text-left whitespace-nowrap">Existing Metric</th>
+										<th className="px-4 py-2.5 text-left whitespace-nowrap">Existing Result</th>
+										<th className="px-4 py-2.5 text-left whitespace-nowrap">Proposed Metric</th>
+										<th className="px-4 py-2.5 text-left whitespace-nowrap">Proposed Result</th>
+										<th className="px-4 py-2.5 text-left whitespace-nowrap">Validation</th>
 										<th className="px-4 py-2.5 text-left">Main Observation</th>
 									</tr>
 								</thead>
 								<tbody className="divide-y divide-slate-100">
-									{dataset.objActSeq.length === 0 ? (
+									{effectiveDataset.objActSeq.length === 0 ? (
 										<tr>
 											<td colSpan={6} className="px-4 py-6 text-center text-xs text-slate-500">
 												No ObjActSeq comparison rows in the current source. Run an ObjActSeq evaluation, upload an ObjActSeq DOCX/XLSX/CSV, or switch to Reference Worked Examples.
 											</td>
 										</tr>
 									) : (
-										dataset.objActSeq.map((r) => (
+										effectiveDataset.objActSeq.map((r) => (
 											<tr key={r.id} className="hover:bg-emerald-50/40 align-top">
 												<td className="px-4 py-3 font-semibold text-slate-900 whitespace-nowrap">
 													{r.existingMetric}
@@ -625,14 +783,14 @@ const ComparativeEvaluation: React.FC = () => {
 									</tr>
 								</thead>
 								<tbody className="divide-y divide-slate-100">
-									{dataset.seqParallo.length === 0 ? (
+									{effectiveDataset.seqParallo.length === 0 ? (
 										<tr>
 											<td colSpan={8} className="px-4 py-6 text-center text-xs text-slate-500">
 												No SeqParallo comparison rows in the current source. Run a SeqParallelo task, upload a SeqParallo DOCX/XLSX/CSV, or switch to Reference Worked Examples.
 											</td>
 										</tr>
 									) : (
-										dataset.seqParallo.map((r) => (
+										effectiveDataset.seqParallo.map((r) => (
 											<tr
 												key={r.id}
 												className={`align-top ${
@@ -685,17 +843,24 @@ const ComparativeEvaluation: React.FC = () => {
 						<table className="w-full text-xs sm:text-sm border-collapse">
 							<thead className="bg-slate-100 text-slate-700 text-[11px] uppercase tracking-wider border-b border-slate-200">
 								<tr>
-									<th className="px-4 py-2.5 text-left">Module</th>
-									<th className="px-4 py-2.5 text-center">Existing Count</th>
-									<th className="px-4 py-2.5 text-center">Proposed Count</th>
+									<th className="px-4 py-2.5 text-left whitespace-nowrap">Module</th>
+									<th className="px-4 py-2.5 text-center whitespace-nowrap">Existing Count</th>
+									<th className="px-4 py-2.5 text-center whitespace-nowrap">Proposed Count</th>
 									<th className="px-4 py-2.5 text-left">Evaluation Dimensions</th>
 									<th className="px-4 py-2.5 text-left">Key Research Contribution</th>
-									<th className="px-4 py-2.5 text-left">Validation Status</th>
+									<th className="px-4 py-2.5 text-left whitespace-nowrap">Validation Status</th>
 								</tr>
 							</thead>
 							<tbody className="divide-y divide-slate-100">
 								{summaryRows.map((s) => (
-									<tr key={s.module} className="hover:bg-slate-50 align-top">
+									<tr
+										key={s.module}
+										className={`align-top ${
+											moduleFilter !== "ALL" && moduleFilter === s.module
+												? "bg-indigo-50/50"
+												: "hover:bg-slate-50"
+										}`}
+									>
 										<td className="px-4 py-3 font-bold text-slate-900 whitespace-nowrap">{s.module}</td>
 										<td className="px-4 py-3 text-center font-bold tabular-nums">{s.existingMetricCount}</td>
 										<td className="px-4 py-3 text-center font-bold tabular-nums text-indigo-800">{s.proposedMetricCount}</td>
@@ -727,26 +892,50 @@ const ComparativeEvaluation: React.FC = () => {
 							5. Calculation Verification Audit
 						</h3>
 						<span className="text-[11px] text-blue-100">
-							{dataset.verifications.filter((v) => v.validationStatus === "Verified").length} /{" "}
-							{dataset.verifications.length} deterministically verified
+							Showing {filteredVerifications.length} of {effectiveDataset.verifications.length} row(s) ·{" "}
+							{filteredVerifications.filter((v) => v.validationStatus === "Verified").length} deterministically verified
 						</span>
 					</div>
+					{/* Validation Status Legend */}
+					<div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-2 text-[10.5px]">
+						<span className="font-semibold text-slate-500 uppercase tracking-wide mr-1">Legend:</span>
+						{(
+							[
+								"Verified",
+								"Source-reported",
+								"Rounding difference",
+								"Conflicting source values",
+								"Requires manual review",
+								"Missing data",
+							] as ValidationStatus[]
+						).map((st) => (
+							<span
+								key={st}
+								className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold border ${statusBadgeClasses(
+									st
+								)}`}
+							>
+								{statusIcon(st)}
+								{st}
+							</span>
+						))}
+					</div>
 					<div className="overflow-x-auto">
-						<table className="w-full text-xs border-collapse">
-							<thead className="bg-slate-100 text-slate-700 text-[11px] uppercase tracking-wider border-b border-slate-200">
+						<table className="w-full text-[11px] border-collapse table-fixed">
+							<thead className="bg-slate-100 text-slate-700 text-[10px] uppercase tracking-wider border-b border-slate-200">
 								<tr>
-									<th className="px-3 py-2.5 text-left">Module</th>
-									<th className="px-3 py-2.5 text-left">Metric</th>
-									<th className="px-3 py-2.5 text-left">Formula</th>
-									<th className="px-3 py-2.5 text-left">Inputs</th>
-									<th className="px-3 py-2.5 text-left">Calculated</th>
-									<th className="px-3 py-2.5 text-left">Reference</th>
-									<th className="px-3 py-2.5 text-left">Diff</th>
-									<th className="px-3 py-2.5 text-left">Status</th>
+									<th className="w-[8%] px-2 py-2 text-left whitespace-nowrap">Module</th>
+									<th className="w-[15%] px-2 py-2 text-left whitespace-nowrap">Metric</th>
+									<th className="w-[17%] px-2 py-2 text-left whitespace-nowrap">Formula</th>
+									<th className="w-[17%] px-2 py-2 text-left whitespace-nowrap">Inputs</th>
+									<th className="w-[9%] px-2 py-2 text-left whitespace-nowrap">Calculated</th>
+									<th className="w-[12%] px-2 py-2 text-left whitespace-nowrap">Reference</th>
+									<th className="w-[7%] px-2 py-2 text-left whitespace-nowrap">Diff</th>
+									<th className="w-[15%] px-2 py-2 text-left whitespace-nowrap">Status</th>
 								</tr>
 							</thead>
 							<tbody className="divide-y divide-slate-100">
-								{dataset.verifications.map((v) => (
+								{filteredVerifications.map((v) => (
 									<tr
 										key={v.id}
 										className={`align-top ${
@@ -755,22 +944,22 @@ const ComparativeEvaluation: React.FC = () => {
 												: "hover:bg-slate-50"
 										}`}
 									>
-										<td className="px-3 py-2 font-semibold text-slate-700 whitespace-nowrap">{v.module}</td>
-										<td className="px-3 py-2 font-semibold text-slate-900 whitespace-nowrap">{v.metric}</td>
-										<td className="px-3 py-2 font-mono text-[11px] text-indigo-800">{v.formula}</td>
-										<td className="px-3 py-2 text-slate-600 min-w-[180px]">{v.inputValues}</td>
-										<td className="px-3 py-2 font-mono font-bold text-slate-900 whitespace-nowrap">{v.calculatedResult}</td>
-										<td className="px-3 py-2 font-mono text-slate-700 whitespace-nowrap">{v.referenceResult}</td>
-										<td className="px-3 py-2 font-mono text-slate-600 whitespace-nowrap">{v.difference}</td>
-										<td className="px-3 py-2">
+										<td className="px-2 py-2 font-semibold text-slate-700 whitespace-nowrap">{v.module}</td>
+										<td className="px-2 py-2 font-semibold text-slate-900 break-words">{v.metric}</td>
+										<td className="px-2 py-2 font-mono text-[10.5px] text-indigo-800 break-words leading-snug">{v.formula}</td>
+										<td className="px-2 py-2 text-slate-600 break-words leading-snug">{v.inputValues}</td>
+										<td className="px-2 py-2 font-mono font-bold text-slate-900 break-words">{v.calculatedResult}</td>
+										<td className="px-2 py-2 font-mono text-slate-700 break-words">{v.referenceResult}</td>
+										<td className="px-2 py-2 font-mono text-slate-600 break-words">{v.difference}</td>
+										<td className="px-2 py-2">
 											<span
 												title={v.notes}
-												className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border whitespace-nowrap ${statusBadgeClasses(
+												className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border leading-tight ${statusBadgeClasses(
 													v.validationStatus
 												)}`}
 											>
 												{statusIcon(v.validationStatus)}
-												{v.validationStatus}
+												<span className="break-words">{v.validationStatus}</span>
 											</span>
 										</td>
 									</tr>
@@ -783,7 +972,12 @@ const ComparativeEvaluation: React.FC = () => {
 
 			{/* Research Report Preview Modal */}
 			{showReportModal && (
-				<div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+				<div
+					role="dialog"
+					aria-modal="true"
+					aria-label="Research-Ready Comparative Evaluation Report Preview"
+					className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+				>
 					<div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden">
 						<div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3">
 							<h4 className="text-sm sm:text-base font-bold">
@@ -793,21 +987,22 @@ const ComparativeEvaluation: React.FC = () => {
 								<button
 									type="button"
 									onClick={handlePrintReport}
-									className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white"
+									className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white whitespace-nowrap"
 								>
 									<Printer className="w-3.5 h-3.5" />
 									Print / Save PDF
 								</button>
 								<button
 									type="button"
-									onClick={() => downloadComparativeReportHtml(dataset)}
-									className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white"
+									onClick={() => downloadComparativeReportHtml(effectiveDataset)}
+									className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white whitespace-nowrap"
 								>
 									<FileText className="w-3.5 h-3.5" />
 									Download HTML
 								</button>
 								<button
 									type="button"
+									aria-label="Close report preview"
 									onClick={() => setShowReportModal(false)}
 									className="p-1.5 text-slate-300 hover:text-white rounded"
 								>
